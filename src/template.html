@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no, maximum-scale=1">
+<meta name="theme-color" content="#303030">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="OpenUtau">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<link rel="icon" href="./icon-192.png">
+<title>OpenUtau Mobile</title>
+<style>
+/*@CSS@*/
+</style>
+</head>
+<body>
+<!--@SPRITE@-->
+
+<div id="app">
+  <!-- ======================= 首页 ======================= -->
+  <section id="screen-home" class="screen active">
+    <div class="home-inner">
+      <div class="home-actions">
+        <div class="action">
+          <button class="action-btn" id="btnNew" aria-label="新建"><svg class="ico"><use href="#ico-add"></use></svg></button>
+          <span>新建</span>
+        </div>
+        <div class="action">
+          <button class="action-btn" id="btnOpen" aria-label="打开"><svg class="ico"><use href="#ico-open"></use></svg></button>
+          <span>打开</span>
+        </div>
+        <div class="action">
+          <button class="action-btn" id="btnSingers" aria-label="歌手"><svg class="ico"><use href="#ico-microphone"></use></svg></button>
+          <span>歌手</span>
+        </div>
+        <div class="action">
+          <button class="action-btn" id="btnOptions" aria-label="选项"><svg class="ico"><use href="#ico-options"></use></svg></button>
+          <span>选项</span>
+        </div>
+      </div>
+      <div class="home-recent">
+        <div class="recent-title">最近打开</div>
+        <div class="recent-card" id="recentCard"></div>
+      </div>
+      <div class="home-brand">
+        <img class="appicon" src="<!--@APPICON@-->" alt="OpenUtau">
+        <span class="logotype" id="homeLogotype"><!--@LOGOTYPE_DARK@--></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 编辑页 ======================= -->
+  <section id="screen-editor" class="screen">
+    <div class="titlebar">
+      <button class="tb-btn" id="btnBack" aria-label="返回"><svg class="ico"><use href="#ico-back"></use></svg></button>
+      <div class="title-text" id="editorTitle">未命名</div>
+      <div class="tb-tools">
+        <button class="tb-btn" id="btnSave" aria-label="保存"><svg class="ico"><use href="#ico-save"></use></svg></button>
+        <button class="tb-btn" id="btnUndo" aria-label="撤消"><svg class="ico"><use href="#ico-undo"></use></svg></button>
+        <button class="tb-btn" id="btnRedo" aria-label="重做"><svg class="ico"><use href="#ico-redo"></use></svg></button>
+        <button class="tb-btn more" id="btnMore" aria-label="更多">…</button>
+      </div>
+    </div>
+
+    <div class="editor-body">
+      <div class="track-area" id="trackArea">
+        <div class="track-left">
+          <div class="track-top">
+            <button class="tt-toggle" id="btnDetail">&gt;&gt;&gt;</button>
+          </div>
+          <div class="track-heads" id="trackHeads"></div>
+          <div class="add-track-row"><button id="btnAddTrack" aria-label="添加轨道">+</button></div>
+        </div>
+        <div class="track-right">
+          <canvas id="trackCanvas"></canvas>
+        </div>
+        <div class="track-tools">
+          <div class="tool-pill">
+            <button class="tool-btn" id="btnPartEdit" aria-label="编辑分片"><svg class="ico"><use href="#ico-edit-off"></use></svg></button>
+          </div>
+          <button class="tool-btn" id="btnTrackSnap" aria-label="吸附"><svg class="ico"><use href="#ico-magnet"></use></svg></button>
+        </div>
+        <div class="detail-panel" id="detailPanel"></div>
+      </div>
+
+      <div class="main-divider">
+        <div class="divider-handle"><i></i><i></i><i></i></div>
+        <div class="divider-color" id="dividerColor" style="background:#F06292"></div>
+        <div class="divider-part" id="dividerPart">Aメロ</div>
+        <div class="note-modes">
+          <button class="mode-btn active" id="mode-note" data-mode="note" aria-label="音符"><svg class="ico"><use href="#ico-note"></use></svg></button>
+          <button class="mode-btn" id="mode-pitch" data-mode="pitch" aria-label="音高线"><svg class="ico"><use href="#ico-edit-pit"></use></svg></button>
+          <button class="mode-btn" data-mode="anchor" aria-label="音高锚点"><svg class="ico"><use href="#ico-anchor"></use></svg></button>
+          <button class="mode-btn" data-mode="vibrato" aria-label="颤音"><svg class="ico"><use href="#ico-sine"></use></svg></button>
+        </div>
+        <div class="transport">
+          <button class="play-btn" id="btnPlay" aria-label="播放"><svg class="ico"><use href="#ico-play"></use></svg></button>
+          <button class="stop-btn" id="btnStop" aria-label="停止">■</button>
+        </div>
+      </div>
+
+      <div class="pr-area">
+        <div class="pr-top">
+          <div class="piano-keys"><canvas id="keysCanvas"></canvas></div>
+          <div class="piano-roll"><canvas id="rollCanvas"></canvas></div>
+          <div class="pr-tools">
+            <button class="tool-btn" id="btnAI" aria-label="AI 音高">AI</button>
+            <button class="tool-btn" id="btnRollSnap" aria-label="吸附"><svg class="ico"><use href="#ico-magnet"></use></svg></button>
+            <button class="tool-btn" id="btnDelNote" aria-label="删除音符"><svg class="ico"><use href="#ico-delete"></use></svg></button>
+          </div>
+        </div>
+        <div class="exp-divider">
+          <div class="divider-handle"><i></i><i></i><i></i></div>
+          <div class="phoneme-wrap"><canvas id="phonemeCanvas"></canvas></div>
+        </div>
+        <div class="exp-area">
+          <div class="exp-side">
+            <button class="exp-btn" id="btnSwapExp" style="grid-row:span 2">切换</button>
+            <button class="exp-btn active" id="btnExpPrimary" style="grid-column:span 2">VEL</button>
+            <button class="exp-btn secondary" id="btnExpSecondary" style="grid-column:span 2">PIT</button>
+            <button class="exp-btn" data-tool="hand" id="btnExpHand" style="grid-column:span 3">拖拽</button>
+            <button class="exp-btn sub" data-tool="brush" id="btnExpBrush" style="grid-column:span 3">画笔</button>
+            <button class="exp-btn sub" data-tool="eraser" id="btnExpEraser" style="grid-column:span 3">橡皮擦</button>
+          </div>
+          <div class="exp-canvas"><canvas id="expCanvas"></canvas></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 歌手管理 ======================= -->
+  <section id="screen-singers" class="screen">
+    <div class="titlebar tall">
+      <button class="tb-btn" data-back aria-label="返回"><svg class="ico"><use href="#ico-back"></use></svg></button>
+      <div class="title-text">歌手管理</div>
+      <button class="tb-btn" id="btnDependency" aria-label="依赖管理"><svg class="ico"><use href="#ico-extension"></use></svg></button>
+    </div>
+    <div class="page-body" id="singerBody">
+      <div class="singer-list" id="singerList"></div>
+    </div>
+    <button class="fab" id="btnAddSinger" aria-label="添加歌手"><svg class="ico"><use href="#ico-add"></use></svg></button>
+  </section>
+
+  <!-- ======================= 歌手详情 ======================= -->
+  <section id="screen-singer" class="screen">
+    <div class="titlebar tall">
+      <button class="tb-btn" data-back aria-label="返回"><svg class="ico"><use href="#ico-back"></use></svg></button>
+      <div class="title-text">歌手</div>
+      <div style="width:44px"></div>
+    </div>
+    <div class="page-body" id="singerDetailBody"></div>
+  </section>
+
+  <!-- ======================= 选项 ======================= -->
+  <section id="screen-options" class="screen">
+    <div class="titlebar tall">
+      <button class="tb-btn" data-back aria-label="返回"><svg class="ico"><use href="#ico-back"></use></svg></button>
+      <div class="title-text">选项</div>
+      <div style="width:44px"></div>
+    </div>
+    <div class="page-body">
+      <div class="menu-card" style="margin:10px">
+        <button class="menu-row" data-opt="settings">设置</button>
+        <button class="menu-row" data-opt="about">关于</button>
+        <button class="menu-row" data-opt="help">帮助与教程</button>
+        <button class="menu-row" data-opt="log">导出日志</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 设置 ======================= -->
+  <section id="screen-settings" class="screen">
+    <div class="titlebar tall" style="display:flex;gap:2px">
+      <button class="tb-btn" id="btnSetConfirm" style="width:52px;font-size:13px">确定</button>
+      <div class="title-text">设置</div>
+      <button class="tb-btn" data-back style="width:44px;font-size:13px">取消</button>
+      <button class="tb-btn" id="btnSetSave" style="width:44px;font-size:13px">保存</button>
+    </div>
+    <div class="settings-tabs" id="settingsTabs"></div>
+    <div class="page-body" id="settingsBody"></div>
+  </section>
+
+  <!-- ======================= 关于 ======================= -->
+  <section id="screen-about" class="screen">
+    <div class="titlebar tall">
+      <button class="tb-btn" data-back aria-label="返回"><svg class="ico"><use href="#ico-back"></use></svg></button>
+      <div class="title-text">关于</div>
+      <div style="width:44px"></div>
+    </div>
+    <div class="page-body">
+      <div class="about-hero">
+        <img class="appicon" src="<!--@APPICON@-->" alt="">
+        <span class="logotype" id="aboutLogotype"><!--@LOGOTYPE_DARK@--></span>
+        <div class="about-lyrics">就算世界太多美好只一眨眼就变幻
+可回忆始终璀璨</div>
+      </div>
+      <div class="about-rows">
+        <div class="about-row">OpenUtau Mobile 版本<span class="val">1.1.0 (101)</span></div>
+        <div class="about-row">OpenUtau 内核版本<span class="val">0.1.522.0</span></div>
+      </div>
+      <div class="about-github">帮助 OpenUtau Mobile 变得更好<br>去 GitHub 给项目提建议、贡献代码或者给个星标吧</div>
+    </div>
+  </section>
+</div>
+
+<div id="busy"><div class="busy-card"><div class="busy-title" id="busyText">正在渲染</div><div class="busy-track"><div class="busy-bar" id="busyBar"></div></div></div></div>
+<div id="popup-root"></div>
+<div id="toast"></div>
+<div id="logoSources" hidden>
+  <span data-logo="light"><!--@LOGOTYPE_LIGHT@--></span>
+  <span data-logo="dark"><!--@LOGOTYPE_DARK@--></span>
+</div>
+<div id="splash">
+  <img class="appicon" src="<!--@APPICON@-->" alt="OpenUtau Mobile">
+  <div class="splash-bottom">
+    <div class="splash-name">OpenUtau Mobile</div>
+    <div class="splash-ver">Version 1.1.0</div>
+    <div class="splash-init" id="splashInit">初始化对象提供器</div>
+  </div>
+</div>
+
+<script>
+/*@JS@*/
+</script>
+</body>
+</html>
