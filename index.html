@@ -484,6 +484,9 @@ button:active { filter: brightness(.88); }
   color: var(--text);
 }
 .wizard-summary { font-size: 13.5px; line-height: 2; }
+.enc-row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.enc-row button { padding: 6px 9px; border-radius: 8px; font-size: 11.5px; background: rgba(128,128,128,.22); color: var(--text); }
+.enc-row button.active { background: var(--primary); color: var(--icon-primary); }
 
 </style>
 </head>
@@ -1825,7 +1828,7 @@ safe-buffer/index.js:
       decoderCache.set(id, d);
     }
     const txt = decoderCache.get(id)(bytes);
-    return txt.replace(/^\uFEFF/, '');
+    return txt.replace(/^\uFEFF/, '').normalize('NFC');
   }
   K.decodeBytes = decodeBytes;
 
@@ -1930,15 +1933,30 @@ safe-buffer/index.js:
   }
 
   /* 解析 character.txt（与内核 ParseCharacterTxt 一致的分隔符） */
+  /* 按字符切分（不是按正则捕获组，避免新旧引擎对捕获组行为差异导致字符丢失） */
+  function splitPair(line) {
+    for (const sep of ['=', ':', '：']) {
+      const i = line.indexOf(sep);
+      if (i > 0) return [line.slice(0, i), line.slice(i + 1)];
+    }
+    return null;
+  }
   function parseCharacterTxt(text) {
     const info = {};
     const other = [];
-    for (const line of text.split(/\r?\n/)) {
+    const raw = Array.from(text);                 // 按码位切分，保护孤立代理
+    const lines = [];
+    let cur = [];
+    for (const ch of raw) {
+      if (ch === '\r') continue;
+      if (ch === '\n') { lines.push(cur.join('')); cur = []; continue; }
+      cur.push(ch);
+    }
+    lines.push(cur.join(''));
+    for (const line of lines) {
       const s = line.trim();
-      let pair = s.split(/=(.+)/);
-      if (pair.length < 2) pair = s.split(/:(.+)/);
-      if (pair.length < 2) pair = s.split(/：(.+)/);
-      if (pair.length >= 2) {
+      const pair = splitPair(s);
+      if (pair) {
         const k = pair[0].trim().toLowerCase(), v = pair[1].trim();
         if (k === 'name') info.name = v;
         else if (k === '名前' && !info.name) info.name = v;
@@ -1966,7 +1984,11 @@ safe-buffer/index.js:
     for (const root of roots) {
       const rel = p => root ? p.slice(root.length) : p;
       const own = [...filesMap.keys()].filter(p => p.startsWith(root));
-      const charTxt = filesMap.get(root + 'character.txt') || filesMap.get((root ? root + '/' : '') + 'character.txt');
+      const findFile = re => {
+        const hit = own.find(p2 => re.test(p2.toLowerCase()));
+        return hit ? filesMap.get(hit) : null;
+      };
+      const charTxt = findFile(/character\.txt$/i);
       let info = {};
       if (charTxt) info = parseCharacterTxt(await textOf(charTxt, textEnc));
       // 类型检测
@@ -1977,7 +1999,8 @@ safe-buffer/index.js:
       else if (has('vogen.yaml') || has('vogen.json')) type = 'Vogen';
       if (has('character.yaml')) {
         try {
-          const y = g.jsyaml.load(await textOf(filesMap.get(own.find(p => p.toLowerCase().endsWith('character.yaml'))), 'utf-8'));
+          const yamlBlob = findFile(/character\.yaml$/i);
+          const y = g.jsyaml.load(await textOf(yamlBlob, 'utf-8'));
           if (y) {
             info.name = y.name || info.name;
             info.author = y.author || info.author;
@@ -1992,8 +2015,10 @@ safe-buffer/index.js:
       // 目录名可能包含非 ASCII（如日文），ID 里用音译替代：有名字用名字，否则用序号
       const rawBase = (root || 'voicebank').replace(/\/$/, '').split('/').pop() || 'voicebank';
       const asciiBase = rawBase.replace(/[^\w\-.]/g, '');
-      const idBase = asciiBase.replace(/^[_.]+|[_.]+$/g, '') || 'singer';
-      const id = idBase.replace(/[^\w\-.]/g, '_') + '_' + Date.now().toString(36).slice(-4);
+      const idBase = asciiBase.replace(/^[_.]+|[_.]+$/g, '') || 'voicebank';
+      let hash = 0;
+      for (const ch of rawBase + String(filesMap.size)) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+      const id = idBase + '_' + hash.toString(36).slice(-4);
       const name = info.name || idBase;
       // oto
       const otoFiles = own.filter(p => /oto\.ini$/i.test(p));
@@ -2023,7 +2048,8 @@ safe-buffer/index.js:
       const meta = {
         id, name, type, author: info.author || '', version: info.version || '', web: info.web || '',
         avatar, root, voice: info.voice || '', other: info.other || '', size: fileKeys.reduce((a, p) => a + (filesMap.get(p).size || 0), 0),
-        importedAt: Date.now(), hasOto: otos.length > 0, fileCount: fileKeys.length, textEncoding: textEnc
+        importedAt: Date.now(), hasOto: otos.length > 0, fileCount: fileKeys.length, textEncoding: textEnc, totalFiles: filesMap.size,
+        charPreview: charTxt ? (await textOf(charTxt, textEnc)).slice(0, 160) : '', yamlName: info.yamlName || ''
       };
       if (otos.length) await K.idb.set('meta', id + ':otos', otos.map(o => ({ alias: o.alias, path: o.path, offset: o.offset, consonant: o.consonant, cutoff: o.cutoff, preutter: o.preutter, overlap: o.overlap })));
       await K.idb.set('meta', id + ':views', { characterTxt: charTxt ? await textOf(charTxt, textEnc) : '' });
@@ -4536,80 +4562,71 @@ function bindSingerImport() {
   };
 }
 
-/* 歌手安装向导（复刻 App：先选 zip 文件名编码，再选文本编码，最后安装） */
+/* 歌手安装向导：一个弹窗里同时选「压缩包编码」和「文本编码」，右侧实时预览 */
 function openSingerWizard(file) {
   const ENC = K.ENCODINGS;
   let archiveEnc = 'utf-8';
   let textEnc = 'utf-8';
+  const encButtons = (target) => ENC.map(e => `<button data-enc="${e.id}" data-target="${target}">${esc(e.label)}</button>`).join('');
   const body = `
-    <div class="wizard-step" data-step="1">
-      <div class="wizard-prompt">请选择一种 压缩包 编码方式，使得右侧文件名显示正常</div>
-      <div class="wizard-split">
-        <div class="enc-list" id="encList1">${ENC.map(e => `<button data-enc="${e.id}" data-target="archive">${esc(e.label)}</button>`).join('')}</div>
-        <pre class="wiz-sample" id="sample1">正在读取…</pre>
-      </div>
-    </div>
-    <div class="wizard-step" data-step="2" hidden>
-      <div class="wizard-prompt">请选择一种 文本 编码方式，使得右侧文字显示正常</div>
-      <div class="wizard-split">
-        <div class="enc-list" id="encList2">${ENC.map(e => `<button data-enc="${e.id}" data-target="text">${esc(e.label)}</button>`).join('')}</div>
-        <pre class="wiz-sample" id="sample2">正在读取…</pre>
-      </div>
-    </div>
-    <div class="wizard-step" data-step="3" hidden>
-      <div class="wizard-prompt">编码已确定</div>
-      <div class="wizard-summary" id="wizSummary"></div>
-    </div>`;
+    <div class="wizard-prompt">压缩包文件名编码　<span style="color:var(--text-dim)">（文件名乱码时改这里）</span></div>
+    <div class="enc-row" id="encRow1">${encButtons('archive')}</div>
+    <pre class="wiz-sample" id="sample1" style="max-height:16vh">正在读取…</pre>
+    <div class="wizard-prompt" style="margin-top:10px">文本文件编码　<span style="color:var(--text-dim)">（character.txt / oto.ini 内容乱码时改这里）</span></div>
+    <div class="enc-row" id="encRow2">${encButtons('text')}</div>
+    <pre class="wiz-sample" id="sample2" style="max-height:26vh">正在读取…</pre>`;
   const { pop, close } = openPopup({
     title: '歌手安装向导',
     body,
     width: 'min(560px, 96vw)',
     buttons: [
       { text: '取消', cls: 'ghost' },
-      { text: '下一步', onClick: () => { advance(); return false; } },
-      { text: '开始安装', onClick: async () => { close(); await installSingerFiles(file, archiveEnc, textEnc); } }
+      { text: '下一步：确认', onClick: () => { close(); installSingerFiles(file, archiveEnc, textEnc); } }
     ]
   });
-  const steps = [...pop.querySelectorAll('.wizard-step')];
-  let cur = 1;
-  const footBtns = [...pop.querySelectorAll('.popup-foot .btn')];
-  const nextBtn = footBtns[1], instBtn = footBtns[2];
-  function paint() {
-    steps.forEach(el => { el.hidden = +el.dataset.step !== cur; });
-    pop.querySelectorAll('[data-enc]').forEach(b => b.classList.toggle('active', b.dataset.enc === (b.dataset.target === 'archive' ? archiveEnc : textEnc)));
-    nextBtn.style.display = cur < 3 ? '' : 'none';
-    instBtn.style.display = cur >= 3 ? '' : 'none';
-  }
-  async function advance() {
-    cur = Math.min(3, cur + 1);
+  const labelOf = id => (ENC.find(e => e.id === id) || {}).label || id;
+  const paint = () => pop.querySelectorAll('[data-enc]').forEach(b => b.classList.toggle('active', b.dataset.enc === (b.dataset.target === 'archive' ? archiveEnc : textEnc)));
+  const refresh = async () => {
     paint();
-    if (cur === 1) await renderPreview();
-    if (cur === 2) await renderTexts();
-    if (cur === 3) $('#wizSummary', pop).innerHTML = `文件名编码：<b>${esc(labelOf(archiveEnc))}</b><br>文本编码：<b>${esc(labelOf(textEnc))}</b>`;
-  }
-  function labelOf(id) { return (ENC.find(e => e.id === id) || {}).label || id; }
-  async function renderPreview() {
     $('#sample1', pop).textContent = '正在读取…';
     try {
       const r = await K.previewZip(file, archiveEnc, textEnc);
       $('#sample1', pop).textContent = r.names.join('\n');
-    } catch (e) { $('#sample1', pop).textContent = '读取失败：' + e.message; }
-  }
-  async function renderTexts() {
-    $('#sample2', pop).textContent = '正在读取…';
-    try {
-      const r = await K.previewZip(file, archiveEnc, textEnc);
-      $('#sample2', pop).textContent = r.texts.length ? r.texts.join('\n') : '（这个压缩包里没有 character.txt / oto.ini）';
-    } catch (e) { $('#sample2', pop).textContent = '读取失败：' + e.message; }
-  }
-  pop.querySelectorAll('[data-enc]').forEach(b => b.onclick = async () => {
-    if (b.dataset.target === 'archive') { archiveEnc = b.dataset.enc; paint(); await renderPreview(); await renderTexts(); }
-    else { textEnc = b.dataset.enc; paint(); await renderTexts(); }
+      $('#sample2', pop).textContent = r.texts.length ? r.texts.join('\n') : '（压缩包里没有 character.txt / oto.ini）';
+    } catch (e) { $('#sample1', pop).textContent = '读取失败：' + e.message; $('#sample2', pop).textContent = ''; }
+  };
+  pop.querySelectorAll('[data-enc]').forEach(b => {
+    b.onclick = async () => {
+      if (b.dataset.target === 'archive') { archiveEnc = b.dataset.enc; textEnc = archiveEnc; }
+      else textEnc = b.dataset.enc;
+      paint();
+      await refresh();
+    };
   });
-  paint();
-  renderPreview();
+  // 改「文件名编码」时，文本编码默认跟随（绝大多数日文声库两者都是 Shift-JIS），之后可再单独调整
+  refresh();
 }
 
+/* 复制安装诊断信息：用于排查编码/文件识别问题（不含任何音频数据） */
+async function copyImportDiagnostics(list) {
+  const lines = [];
+  lines.push('OpenUtau Mobile 网页版 安装诊断');
+  lines.push('UA: ' + navigator.userAgent);
+  for (const sg of list) {
+    lines.push('--- ' + sg.id);
+    lines.push('name: ' + sg.name);
+    lines.push('type: ' + sg.type);
+    lines.push('textEncoding: ' + (sg.textEncoding || ''));
+    lines.push('root: ' + (sg.root || ''));
+    lines.push('files: ' + sg.fileCount + '  size: ' + sg.size);
+    lines.push('charPreview: ' + (sg.charPreview || ''));
+    const otos = (await K.idb.get('meta', sg.id + ':otos')) || [];
+    lines.push('otos: ' + otos.length + '  sample: ' + otos.slice(0, 6).map(o => o.alias).join(' | '));
+  }
+  const text = lines.join('\n');
+  try { await navigator.clipboard.writeText(text); toast('诊断信息已复制'); }
+  catch (e) { openPopup({ title: '诊断信息', body: `<pre class="wiz-sample" style="max-height:50vh">${esc(text)}</pre>`, buttons: [{ text: '关闭' }] }); }
+}
 async function installSingerFiles(input, archiveEnc, textEnc) {
   showBusy('正在解包声库', 0.1);
   try {
@@ -4623,7 +4640,7 @@ async function installSingerFiles(input, archiveEnc, textEnc) {
       title: '安装完成',
       body: `<div class="popup-list">${list.map(s => `<div class="menu-row" style="cursor:default">${esc(s.name)}<span class="chev">${esc(s.type)}</span></div>`).join('')}</div>
         ${utau.length ? '' : '<div class="popup-empty">这些声库已保存，但只有 UTAU 声库能在网页里演唱。</div>'}`,
-      buttons: [{ text: '好的' }]
+      buttons: [{ text: '复制诊断信息', cls: 'ghost', onClick: () => copyImportDiagnostics(list) }, { text: '好的' }]
     });
     if (utau.length) {
       const tr = selTrack();
