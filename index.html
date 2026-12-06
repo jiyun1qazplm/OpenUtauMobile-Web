@@ -1599,8 +1599,10 @@ safe-buffer/index.js:
       // 循环：从采样 35% 处折返到"开头 25ms 之后"的稳定段
       const srcLenMs = sample.length / srcRate * 1000;
       const usableLen = Math.max(60, srcLenMs - offsetMs - blankMs);
-      const stableStartMs = offsetMs + Math.min(Math.max(25, preMs * 0.5), usableLen * 0.25);
-      const loopSpan = Math.max(30, usableLen * 0.55);
+      // 循环段必须在采样可用范围内：从预叠加后稳定段开始，到可用末尾之前结束
+      const availEndMs = Math.max(20, sample.length / srcRate * 1000 - blankMs);
+      const stableStartMs = Math.min(availEndMs - 20, offsetMs + Math.max(20, preMs * 0.5));
+      const loopSpan = Math.max(30, availEndMs - stableStartMs - 10);
       voices.push({
         oto, sample, srcRate, srcFreq, offsetMs, blankMs, usableMs, phStartTick, phEndTick,
         outStart, outLen, fadeIn, fadeOut, gain, stretch, pitchAt,
@@ -1691,13 +1693,26 @@ safe-buffer/index.js:
           const ratio = (f0 / v.srcFreq) * (v.srcRate / sr) * v.stretch;
           srcSec += ratio / sr;
           let sPos = srcSec - srcShift;
-          if (sPos > loopB && loopB > loopA) {
-            const wrap = Math.floor((sPos - loopA) / (loopB - loopA));
-            sPos -= wrap * (loopB - loopA);
-            srcShift += wrap * (loopB - loopA);
+          // 折返点不能超过采样可用末尾，否则长音会“跑到空白区”变静音
+          const hardEnd = Math.max(0, (v.sample.length - 2) / v.srcRate - 0.004);
+          const bEnd = Math.min(loopB, hardEnd);
+          let endA = loopA;
+          if (bEnd > endA + 0.008) {
+            if (sPos > bEnd) {
+              const span = bEnd - endA;
+              const wrap = Math.floor((sPos - endA) / span);
+              sPos -= wrap * span;
+              srcShift += wrap * span;
+            }
+          } else if (loopA > 0) {
+            // 没有可用循环段：越过末尾后从循环起点重新开始
+            if (sPos > hardEnd) { const d = sPos - loopA; sPos = loopA + (d % Math.max(0.01, hardEnd - loopA)); srcShift = srcSec - sPos; }
+          } else {
+            // 起点就是采样开头：整体平移到可用范围内循环
+            if (sPos > hardEnd) sPos = sPos % Math.max(0.02, hardEnd);
           }
           const sp = sPos * v.srcRate;
-          const i0 = Math.floor(sp);
+          let i0 = Math.floor(sp);
           if (i0 < 0 || i0 >= v.sample.length - 1) continue;
           const fr = sp - i0;
           let val = v.sample[i0] * (1 - fr) + v.sample[i0 + 1] * fr;
@@ -3650,7 +3665,7 @@ async function playFull() {
         let msg = '没有声音：';
         if (noSinger) msg += '有 ' + noSinger + ' 条轨道还没选歌手；';
         if (lost) msg += lost + ' 个音符没能匹配到声库音素（歌词或 oto 别名不匹配）；';
-        if (zero && !noSinger) msg += '分片渲染为空，可能是声库采样缺失；';
+        if (zero && !noSinger) msg += '分片渲染为空，请用「…→声音诊断」查看采样能否解码；';
         toast(msg + ' 可在「…→更多→声音诊断」里查看详情', 5000);
       }
     } catch (e) { console.warn(e); }
@@ -4046,9 +4061,27 @@ async function soundDiagnostic() {
     }
     return s.join('\n');
   });
+  // 检查声库采样能否解码（最常见的原因之一：wav 文件损坏或浏览器不支持该格式）
+  const sampleInfo = [];
+  for (const id of Object.keys(A.banks).length ? Object.keys(A.banks) : []) { }
+  try {
+    const sg = rows.length ? A.project.tracks[rows[0].track] && A.project.tracks[rows[0].track].singer : null;
+    if (sg) {
+      const bank = await K.loadBank(sg);
+      const seen = new Set();
+      for (const o of bank.otos.slice(0, 8)) {
+        if (seen.has(o.path)) continue;
+        seen.add(o.path);
+        const s0 = await bank.sample(o.path);
+        let pk = 0;
+        if (s0) for (let i = 0; i < s0.length; i += 17) pk = Math.max(pk, Math.abs(s0[i]));
+        sampleInfo.push(o.path + ' → ' + (s0 ? ('解码 ' + (s0.length / (s0._rate || 44100)).toFixed(2) + 's 峰值 ' + pk.toFixed(2)) : '读取失败'));
+      }
+    }
+  } catch (e) { sampleInfo.push('读取声库失败：' + e.message); }
   const audio = K.Render.audioCtx ? K.Render.audioCtx.state : '尚未创建';
   const head = '音频上下文: ' + audio + '　独奏: ' + (hasSolo ? '有' : '无') + '　声库: ' + A.singers.length + ' 个';
-  const text = head + '\n\n' + lines.join('\n\n');
+  const text = head + '\n\n' + lines.join('\n\n') + (sampleInfo.length ? '\n\n采样检查(前8个):\n' + sampleInfo.join('\n') : '');
   openPopup({
     title: '声音诊断', width: 'min(560px, 96vw)',
     body: `<pre class="wiz-sample" style="max-height:56vh">${esc(text)}</pre>`,
