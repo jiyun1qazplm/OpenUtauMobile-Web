@@ -705,6 +705,7 @@ button:active { filter: brightness(.88); }
         <button class="menu-row" data-opt="settings">设置</button>
         <button class="menu-row" data-opt="about">关于</button>
         <button class="menu-row" data-opt="help">帮助与教程</button>
+        <button class="menu-row" data-opt="update">检查更新</button>
         <button class="menu-row" data-opt="log">导出日志</button>
       </div>
     </div>
@@ -4451,7 +4452,10 @@ async function boot() {
       setTimeout(() => splash.remove(), 400);
     }
   }, 140);
-  document.addEventListener('visibilitychange', () => { });
+  // 启动 1 秒后静默检查更新；在 iframe（入口页）里不重复检查
+  if (window.self === window.top) setTimeout(() => checkForUpdate(false), 1000);
+  // 回到前台时再检查一次
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && window.self === window.top) checkForUpdate(false); });
   window.addEventListener('beforeunload', e => { if (A.dirty) { e.preventDefault(); e.returnValue = ''; } });
 }
 
@@ -4481,6 +4485,7 @@ function bindGlobal() {
     if (k === 'settings') nav('settings');
     else if (k === 'about') nav('about');
     else if (k === 'help') window.open('https://github.com/vocoder712/OpenUtauMobile', '_blank');
+    else if (k === 'update') checkForUpdate(true);
     else exportLog();
   });
 
@@ -4853,6 +4858,32 @@ else boot().catch(e => { console.error('boot failed', e); window.__bootErr = e.m
 
 /* ---------------- 部署为 PWA（仅 http(s) 下生效） ---------------- */
 // 通过 client.html 入口打开时不注册离线缓存，保证每次都能拿到最新版本
+/* 自动更新：每次打开静默检查一次线上版本，发现更新就原地替换（不需要清缓存） */
+async function checkForUpdate(force) {
+  try {
+    const res = await fetch('./index.html?ping=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return;
+    const etag = res.headers.get('ETag') || res.headers.get('Last-Modified') || '';
+    if (!etag) return;
+    const key = 'ou-web-etag';
+    const last = localStorage.getItem(key);
+    localStorage.setItem(key, etag);
+    if (last && last !== etag) {
+      // 先清掉任何残留缓存，再带时间戳加载最新版
+      try {
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          for (const r of regs) await r.unregister();
+        }
+        if (window.caches) { const ks = await caches.keys(); for (const k of ks) if (k.startsWith('ou-web')) await caches.delete(k); }
+      } catch (e) { }
+      location.replace('./index.html?t=' + Date.now());
+    } else if (force) {
+      toast('已经是最新版本');
+    }
+  } catch (e) { if (force) toast('检查更新失败：' + e.message); }
+}
+
 /* 不再注册离线缓存：
    网页版依赖 USTX/声库这类本地数据（IndexedDB，不受影响），页面本身直接走浏览器 HTTP 缓存（max-age 600），
    超过 10 分钟或强制刷新即可拿到最新版，不需要清站点数据。
