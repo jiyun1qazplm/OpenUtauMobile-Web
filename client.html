@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1f1f1f">
+<title>OpenUtau Mobile</title>
+<link rel="icon" href="./icon-192.png">
+<style>
+  html,body{height:100%;margin:0;background:#1f1f1f;color:#ddd;font-family:"Noto Sans SC",system-ui,sans-serif;overflow:hidden}
+  #check{position:fixed;inset:0;display:grid;place-items:center;text-align:center;font-size:13px;line-height:1.8;color:#aaa}
+  #check.hide{display:none}
+  #status{position:fixed;left:0;right:0;bottom:10px;text-align:center;font-size:11px;color:#888;pointer-events:none}
+  iframe{border:0;width:100%;height:100%;display:block;background:#1f1f1f}
+  .btn{margin-top:8px;padding:8px 16px;border-radius:8px;background:#fe71a3;color:#111;border:0;font:inherit}
+</style>
+</head>
+<body>
+<div id="check">
+  <div>
+    <div id="msg">正在检查更新…</div>
+    <button class="btn" id="reload" style="display:none">重新加载</button>
+  </div>
+</div>
+<div id="status"></div>
+<script>
+/* 自动更新入口：
+   每次打开都向服务器询问 index.html 的参数（不受缓存影响），发现新版本就加载新版本。
+   加载完成后清掉 service worker 与旧缓存，保证下次刷新也能拿到最新。 */
+(async function () {
+  const msg = document.getElementById('msg');
+  const btn = document.getElementById('reload');
+  const status = document.getElementById('status');
+  const KEY = 'ou-web-build';
+  try {
+    const res = await fetch('./index.html?ping=' + Date.now(), { cache: 'no-store' });
+    const etag = res.headers.get('ETag') || res.headers.get('Last-Modified') || String((await res.text()).length);
+    const last = localStorage.getItem(KEY);
+    localStorage.setItem(KEY, etag);
+    const frame = document.createElement('iframe');
+    frame.src = './index.html?b=' + encodeURIComponent(etag).replace(/%/g, '') + '&t=' + Date.now();
+    frame.title = 'OpenUtau Mobile';
+    frame.onload = async () => {
+      document.getElementById('check').classList.add('hide');
+      status.textContent = last && last !== etag ? '已更新到最新版本' : '版本：' + etag.slice(0, 12);
+      // 清理旧离线缓存（下面的 iframe 页面自身的 SW 不再拦截主文档）
+      try {
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          for (const r of regs) if (r.scope.endsWith('/') && !r.scope.endsWith('/client')) await r.unregister();
+        }
+        if (window.caches) { const ks = await caches.keys(); for (const k of ks) if (k.startsWith('ou-web')) await caches.delete(k); }
+      } catch (e) { }
+      setTimeout(() => { status.textContent = ''; }, 3000);
+    };
+    document.body.appendChild(frame);
+  } catch (e) {
+    msg.textContent = '联网失败：' + e.message;
+    btn.style.display = '';
+    btn.onclick = () => location.reload();
+  }
+})();
+</script>
+</body>
+</html>
