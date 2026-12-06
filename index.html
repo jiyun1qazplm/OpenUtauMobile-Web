@@ -1465,7 +1465,16 @@ safe-buffer/index.js:
 (function (g) {
   'use strict';
   const K = g.OU || (g.OU = {});
-  const SR = 44100;
+  // 浏览器实际音频采样率（iOS/Safari 常见 48000）。全部渲染与播放用同一采样率，避免手机与电脑不一致
+  let SR = 44100;
+  try {
+    const C = g.AudioContext || g.webkitAudioContext;
+    if (C) {
+      const tmp = new C();
+      if (tmp.sampleRate) SR = tmp.sampleRate;
+      tmp.close && tmp.close();
+    }
+  } catch (e) { }
   K.SR = SR;
   const PREROLL = 0.06;      // 渲染前留 60ms 上下文（引擎内部时间）
   const XFADE_IN = 0.025, XFADE_OUT = 0.03;
@@ -2279,22 +2288,52 @@ safe-buffer/index.js:
     },
     /* 把渲染结果转成可播放的 AudioBuffer（浏览器原生） */
     toPlayable(audioBuffer) {
-      if (!R.audioCtx) R.audioCtx = new AudioContext({ sampleRate: SR });
       const ctx = R.audioCtx;
       const b = ctx.createBuffer(audioBuffer.numberOfChannels, audioBuffer.length, audioBuffer.sampleRate);
       for (let c = 0; c < audioBuffer.numberOfChannels; c++) b.copyToChannel(audioBuffer.getChannelData(c), c);
       return b;
     },
-    async play(buffer) {
-      if (!R.audioCtx) R.audioCtx = new AudioContext({ sampleRate: SR });
-      const ctx = R.audioCtx;
-      if (ctx.state === 'suspended') await ctx.resume();
+    async ensureContext() {
+      if (!R.audioCtx) R.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (R.audioCtx.state === 'suspended') { try { await R.audioCtx.resume(); } catch (e) { } }
+      return R.audioCtx;
+    },
+    lastRender: null,
+    async renderDetail(project, singersById, onProgress) {
+      // 逐分片诊断：能拿到每个分片是否渲染、峰值、音素数
+      const axis = K.timeAxis(project);
+      const soloActive = project.tracks.some(t => t.Solo);
+      const out = [];
+      for (const part of project.parts) {
+        const track = project.tracks[part.trackNo];
+        const item = { track: part.trackNo, name: part.name, pos: part.position, dur: part.duration, notes: part.notes.length };
+        if (!track) { item.error = 'no track'; out.push(item); continue; }
+        item.muted = !!track.Mute; item.soloSkip = soloActive && !track.Solo; item.volume = track.Volume;
+        const singer = track.singer ? await singersById(track.singer) : null;
+        if (!singer) { item.error = 'track has no singer'; out.push(item); continue; }
+        try {
+          const data = await K.renderPart({ project, part, track, bank: singer, sampleGetter: q => singer.sample(q), sr: SR, onProgress: onProgress || (() => { }) });
+          let peak = 0; for (let i = 0; i < data.L.length; i += 3) peak = Math.max(peak, Math.abs(data.L[i]));
+          item.peak = +peak.toFixed(4);
+          item.startMs = Math.round(data.startMs);
+          item.phonemes = part.notes.slice(0, 12).map(n => (n._phonemes || []).map(x => x.symbol + (x.missing ? '!' : '')).join('+'));
+          item.lost = part.notes.filter(n => !(n._phonemes || []).length).length;
+          // 与轨道音量/静音核对
+          if (!item.muted && !item.soloSkip && peak === 0) item.warn = '渲染为静音';
+          item.outPeak = +(peak * K.dbToLinear(track.Volume || 0)).toFixed(4);
+        } catch (e) { item.error = e.message; }
+        out.push(item);
+      }
+      return out;
+    },
+    async play(buffer, startSec = 0) {
+      const ctx = await R.ensureContext();
       R.stop();
       const src = ctx.createBufferSource();
       src.buffer = R.toPlayable(buffer);
       const gain = ctx.createGain();
       src.connect(gain).connect(ctx.destination);
-      src.start();
+      src.start(0, Math.max(0, Math.min(startSec, src.buffer.duration - 0.01)));
       R.source = src; R.gain = gain;
       return src;
     },
@@ -2553,7 +2592,12 @@ function back() {
 }function paintNav() {
   const cur = state.nav[state.nav.length - 1];
   $$('.screen').forEach(s => s.classList.toggle('active', s.id === 'screen-' + cur));
-  if (cur === 'editor') { if (!$('#trackHeads').children.length) renderTrackHeads(); requestAnimationFrame(renderEditor); }
+  if (cur === 'editor') {
+    if (!$('#trackHeads').children.length) renderTrackHeads();
+    requestAnimationFrame(renderEditor);
+    // 页面重新可见时确保音频上下文处于运行状态
+    if (K.Render && K.Render.ensureContext) K.Render.ensureContext().catch(() => { });
+  }
   if (cur === 'singers') renderSingers();
   if (cur === 'settings') renderSettings();
 }
@@ -3577,14 +3621,39 @@ async function singersById(id) {
 async function playFull() {
   if (state.playing) { stopPlay(); return; }
   if (!A.singers.length) { toast('还没有歌手，请先在“歌手”页导入声库'); return; }
+  const noSinger = A.project.tracks.filter((t, i) => !t.singer && U.partsOf(A.project, i).length);
+  if (noSinger.length) {
+    const idx = A.project.tracks.indexOf(noSinger[0]);
+    toast('轨道「' + (noSinger[0].TrackName || ('#' + (idx + 1))) + '」还没有选择歌手，请点轨道头像选择', 3500);
+    state.selTrack = idx; renderTrackHeads();
+    setTimeout(() => chooseSinger(idx), 400);
+    return;
+  }
   const total = trackEnd();
   if (!total) { toast('工程里还没有音符'); return; }
   if (state.playTick >= total) state.playTick = 0;
   showBusy('正在渲染', 0);
   try {
     const res = await K.Render.renderAll(A.project, singersById, f => showBusy('正在渲染', f));
+    await K.Render.ensureContext();
     const missing = res.partsOut.filter(p => p.error).length;
     if (missing) toast(missing + ' 个分片没有可用的歌手或音符，已跳过');
+    // 自动检测“没有声音”的原因，并给出可执行的提示
+    try {
+      const detail = await K.Render.renderDetail(A.project, singersById);
+      K.Render.lastRender = detail;
+      const audible = detail.filter(d => !d.error && !d.muted && !d.soloSkip && (d.outPeak || 0) > 0.0005);
+      if (!audible.length) {
+        const noSinger = detail.filter(d => d.error === 'track has no singer').length;
+        const lost = detail.reduce((a, d) => a + (d.lost || 0), 0);
+        const zero = detail.filter(d => !d.error && !d.muted && !d.soloSkip && !(d.outPeak > 0)).length;
+        let msg = '没有声音：';
+        if (noSinger) msg += '有 ' + noSinger + ' 条轨道还没选歌手；';
+        if (lost) msg += lost + ' 个音符没能匹配到声库音素（歌词或 oto 别名不匹配）；';
+        if (zero && !noSinger) msg += '分片渲染为空，可能是声库采样缺失；';
+        toast(msg + ' 可在「…→更多→声音诊断」里查看详情', 5000);
+      }
+    } catch (e) { console.warn(e); }
     hideBusy();
     const startSec = axisOf().tickToMs(state.playTick) / 1000;
     if (!res.buffer.length) { toast('没有生成音频'); return; }
@@ -3815,6 +3884,7 @@ function moreMenu() {
     ['工程另存为', () => saveUstxAs()],
     ['表情管理', () => manageExpressions()],
     ['量化', () => quantize()],
+    ['声音诊断', () => soundDiagnostic()],
     ['重命名', () => renameSong()]
   ];
   const body = `<div class="popup-list">${items.map(([t], i) => `<button class="menu-row" data-mi="${i}">${t}<span class="chev">›</span></button>`).join('')}</div>`;
@@ -3954,6 +4024,40 @@ function importTrack() {
     fr.readAsText(f, 'utf-8');
   };
   inp.click();
+}
+
+/* ---------------- 声音诊断 ---------------- */
+async function soundDiagnostic() {
+  showBusy('正在分析', 0.2);
+  let rows;
+  try { rows = await K.Render.renderDetail(A.project, singersById, f => showBusy('正在分析', f)); }
+  catch (e) { hideBusy(); toast('分析失败：' + e.message); return; }
+  hideBusy();
+  const hasSolo = A.project.tracks.some(t => t.Solo);
+  const lines = rows.map(r => {
+    const s = [];
+    s.push('轨道' + (r.track + 1) + ' / ' + r.name + '  音符 ' + r.notes);
+    if (r.error) s.push('  ✗ ' + ({ 'track has no singer': '未选择歌手', 'no track': '轨道不存在' }[r.error] || r.error));
+    else {
+      s.push('  输出峰值 ' + (r.outPeak || 0) + (r.muted ? '（已静音）' : '') + (r.soloSkip ? '（未独奏被跳过）' : ''));
+      if (r.phonemes && r.phonemes.length) s.push('  音素: ' + r.phonemes.join(' | '));
+      if (r.lost) s.push('  ✗ ' + r.lost + ' 个音符没有音素（歌词为空或声库缺该音）');
+      if (!r.muted && !r.soloSkip && !(r.outPeak > 0)) s.push('  ✗ 渲染结果是静音');
+    }
+    return s.join('\n');
+  });
+  const audio = K.Render.audioCtx ? K.Render.audioCtx.state : '尚未创建';
+  const head = '音频上下文: ' + audio + '　独奏: ' + (hasSolo ? '有' : '无') + '　声库: ' + A.singers.length + ' 个';
+  const text = head + '\n\n' + lines.join('\n\n');
+  openPopup({
+    title: '声音诊断', width: 'min(560px, 96vw)',
+    body: `<pre class="wiz-sample" style="max-height:56vh">${esc(text)}</pre>`,
+    buttons: [
+      { text: '关闭', cls: 'ghost' },
+      { text: '复制', cls: 'ghost', onClick: async () => { try { await navigator.clipboard.writeText(text); toast('已复制'); } catch (e) { toast('复制失败'); } return false; } },
+      { text: '试听', onClick: () => playFull() }
+    ]
+  });
 }
 
 /* ---------------- 表情管理 / 交换 ---------------- */
@@ -4329,8 +4433,9 @@ function loadSettings() {
 function markDirty() { A.dirty = true; const t = $('#editorTitle'); if (t) t.textContent = (songTitle() || '未命名') + ' •'; }
 function bindGlobal() {
   $('#btnNew').onclick = () => {
-    if (A.dirty) { confirmBox('新建工程', '当前工程有未保存的更改，仍要新建吗？', '新建', () => { openProjectInEditor(A.newProject(), '未命名.ustx'); }); return; }
-    openProjectInEditor(A.newProject(), '未命名.ustx');
+    const go = () => openProjectInEditor(newProjectObject(), '未命名.ustx');
+    if (A.dirty) { confirmBox('新建工程', '当前工程有未保存的更改，仍要新建吗？', '新建', go); return; }
+    go();
   };
   $('#btnOpen').onclick = openFilePicker;
   $('#btnSingers').onclick = () => nav('singers');
@@ -4349,7 +4454,15 @@ function bindGlobal() {
   $('#btnSave').onclick = saveUstx;
   $('#btnUndo').onclick = doUndo;
   $('#btnRedo').onclick = doRedo;
-  $('#btnMore').onclick = moreMenu;
+  // 更多菜单：长按可直接打开「声音诊断」
+  let moreHold = -1;
+  const moreBtn = $('#btnMore');
+  moreBtn.addEventListener('pointerdown', () => { moreHold = performance.now(); });
+  moreBtn.addEventListener('pointerup', () => {
+    if (moreHold > 0 && performance.now() - moreHold > 550) { moreHold = 0; soundDiagnostic(); return; }
+    moreHold = -1;
+  });
+  $('#btnMore').onclick = () => { if (moreHold === 0) { moreHold = -1; return; } moreMenu(); };
   $('#btnDetail').onclick = () => {
     state.detail = !state.detail;
     $('#btnDetail').textContent = state.detail ? '<<<' : '>>>';
@@ -4358,7 +4471,8 @@ function bindGlobal() {
   $('#btnAddTrack').onclick = () => {
     pushHistory();
     const tr = A.newTrack(A.project.tracks.length + 1);
-    if (A.singers.length) tr.singer = '';
+    // 新轨道沿用当前轨道的歌手（没有则用第一个声库），避免“新轨道没声音”
+    tr.singer = (selTrack() && selTrack().singer) || (A.singers[0] ? A.singers[0].id : '');
     A.project.tracks.push(tr);
     state.selTrack = A.project.tracks.length - 1;
     state.selPart = 0; state.selected.clear();
