@@ -8,6 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="OpenUtau">
+
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" href="./icon-192.png">
 <link rel="icon" href="./icon-192.png">
@@ -4851,9 +4852,18 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
 else boot().catch(e => { console.error('boot failed', e); window.__bootErr = e.message; const sp = document.querySelector('#splash'); if (sp) sp.remove(); });
 
 /* ---------------- 部署为 PWA（仅 http(s) 下生效） ---------------- */
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(e => console.warn('SW', e.message));
+// 通过 client.html 入口打开时不注册离线缓存，保证每次都能拿到最新版本
+/* 不再注册离线缓存：
+   网页版依赖 USTX/声库这类本地数据（IndexedDB，不受影响），页面本身直接走浏览器 HTTP 缓存（max-age 600），
+   超过 10 分钟或强制刷新即可拿到最新版，不需要清站点数据。
+   旧版本留下的 service worker 会在下次加载时被下面的代码注销并清空缓存。 */
+if ('serviceWorker' in navigator && location.protocol.startsWith('http') && window.self === window.top) {
+  window.addEventListener('load', async () => {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      for (const r of regs) await r.unregister();
+      if (window.caches) { const ks = await caches.keys(); for (const k of ks) if (k.startsWith('ou-web')) await caches.delete(k); }
+    } catch (e) { }
   });
 }
 
