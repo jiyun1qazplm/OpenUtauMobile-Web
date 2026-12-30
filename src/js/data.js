@@ -226,6 +226,11 @@ const state = {
   undo: [],
   redo: [],
   lastTap: { note: null, time: 0 },
+  loop: false,
+  metro: false,
+  activeNote: null,
+  clipboard: [],
+  recording: false,
   settings: {
     autoScroll: true, refreshRate: 60, precision: '精细', portrait: true,
     customPortrait: false, keepScreen: true, pianoClick: '无声',

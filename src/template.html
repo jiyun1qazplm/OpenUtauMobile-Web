@@ -59,6 +59,10 @@
       <button class="tb-btn" id="btnBack" aria-label="返回"><svg class="ico"><use href="#ico-back"></use></svg></button>
       <div class="title-text" id="editorTitle">未命名</div>
       <div class="tb-tools">
+        <button class="tb-btn" id="btnMetro" aria-label="节拍器" title="节拍器"><svg class="ico"><use href="#ico-metronome"></use></svg></button>
+        <button class="tb-btn" id="btnLoop" aria-label="循环播放" title="循环播放"><svg class="ico"><use href="#ico-loop"></use></svg></button>
+        <button class="tb-btn" id="btnMixer" aria-label="混音器" title="混音器"><svg class="ico"><use href="#ico-mixer"></use></svg></button>
+        <button class="tb-btn" id="btnQuant" aria-label="量化吸附" title="量化吸附"><svg class="ico"><use href="#ico-quant"></use></svg></button>
         <button class="tb-btn" id="btnSave" aria-label="保存"><svg class="ico"><use href="#ico-save"></use></svg></button>
         <button class="tb-btn" id="btnUndo" aria-label="撤消"><svg class="ico"><use href="#ico-undo"></use></svg></button>
         <button class="tb-btn" id="btnRedo" aria-label="重做"><svg class="ico"><use href="#ico-redo"></use></svg></button>
@@ -92,7 +96,9 @@
         <div class="divider-color" id="dividerColor" style="background:#F06292"></div>
         <div class="divider-part" id="dividerPart">Aメロ</div>
         <div class="note-modes">
-          <button class="mode-btn active" id="mode-note" data-mode="note" aria-label="音符"><svg class="ico"><use href="#ico-note"></use></svg></button>
+          <button class="mode-btn" id="mode-hand" data-mode="hand" aria-label="手势（拖动画布）" title="手势"><svg class="ico"><use href="#ico-hand"></use></svg></button>
+          <button class="mode-btn" id="mode-multi" data-mode="multi" aria-label="多选" title="多选"><svg class="ico"><use href="#ico-select"></use></svg></button>
+          <button class="mode-btn active" id="mode-note" data-mode="note" aria-label="音符" title="音符"><svg class="ico"><use href="#ico-note"></use></svg></button>
           <button class="mode-btn" id="mode-pitch" data-mode="pitch" aria-label="音高线"><svg class="ico"><use href="#ico-edit-pit"></use></svg></button>
           <button class="mode-btn" data-mode="anchor" aria-label="音高锚点"><svg class="ico"><use href="#ico-anchor"></use></svg></button>
           <button class="mode-btn" data-mode="vibrato" aria-label="颤音"><svg class="ico"><use href="#ico-sine"></use></svg></button>
@@ -107,6 +113,16 @@
         <div class="pr-top">
           <div class="piano-keys"><canvas id="keysCanvas"></canvas></div>
           <div class="piano-roll"><canvas id="rollCanvas"></canvas></div>
+          <div class="note-bar" id="noteBar" hidden>
+            <button class="nb-btn" data-nb="lyric" title="编辑歌词">歌词</button>
+            <button class="nb-btn" data-nb="copy" title="复制">复制</button>
+            <button class="nb-btn" data-nb="cut" title="剪切">剪切</button>
+            <button class="nb-btn" data-nb="delete" title="删除">删除</button>
+            <button class="nb-btn" data-nb="split" title="从播放头分割">分割</button>
+            <button class="nb-btn" data-nb="all" title="全选">全选</button>
+            <button class="nb-btn" data-nb="batch" title="批量歌词">批量</button>
+            <button class="nb-btn" data-nb="props" title="音符属性">属性</button>
+          </div>
           <div class="pr-tools">
             <button class="tool-btn" id="btnAI" aria-label="AI 音高">AI</button>
             <button class="tool-btn" id="btnRollSnap" aria-label="吸附"><svg class="ico"><use href="#ico-magnet"></use></svg></button>
@@ -128,6 +144,15 @@
           </div>
           <div class="exp-canvas"><canvas id="expCanvas"></canvas></div>
         </div>
+      </div>
+      <div class="transport-bar" id="transportBar">
+        <button id="btnTbRecord" class="tbar-btn" aria-label="录制" title="录制"><svg class="ico"><use href="#ico-record"></use></svg></button>
+        <button id="btnTbStop" class="tbar-btn" aria-label="停止" title="停止"><svg class="ico"><use href="#ico-stop"></use></svg></button>
+        <button id="btnTbPlay" class="tbar-btn play" aria-label="播放/暂停" title="播放/暂停"><svg class="ico"><use href="#ico-play"></use></svg></button>
+        <div class="tbar-time" id="tbTime">0:00 / 0:00</div>
+        <button id="btnTbUndo" class="tbar-btn" aria-label="撤销" title="撤销"><svg class="ico"><use href="#ico-undo"></use></svg></button>
+        <button id="btnTbRedo" class="tbar-btn" aria-label="重做" title="重做"><svg class="ico"><use href="#ico-redo"></use></svg></button>
+        <button id="btnTbSave" class="tbar-btn" aria-label="保存" title="保存"><svg class="ico"><use href="#ico-save"></use></svg></button>
       </div>
     </div>
   </section>

@@ -91,10 +91,98 @@
   }
   K.pitchFunction = pitchFunction;
 
+  /* ---------------- 采样基频估计 ----------------
+     UTAU / worldline 的重采样器会以采样自身基频为基准变调；网页版旧实现把所有采样当 C4，
+     遇到不是按 C4 录制的声库（例如重音テト这类日文声库）就会整体跑调、音色变形。
+     这里对采样做一次自相关基频估计并缓存，作为该采样的原始音高。 */
+  function estimateF0(sample, rate) {
+    const n = sample.length;
+    if (!n || n < rate / 300) return 0;
+    // 找能量最高的 100ms 窗口（元音稳定段）
+    const win = Math.min(n, Math.max(1024, Math.floor(rate * 0.1)));
+    const hop = Math.max(1, Math.floor(win / 2));
+    let bestStart = 0, bestE = -1;
+    for (let s = 0; s + win <= n; s += hop) {
+      let e = 0;
+      for (let i = 0; i < win; i += 4) e += sample[s + i] * sample[s + i];
+      if (e > bestE) { bestE = e; bestStart = s; }
+    }
+    if (bestE < 1e-8) return 0;
+    const x = new Float32Array(win);
+    let mean = 0;
+    for (let i = 0; i < win; i++) { x[i] = sample[bestStart + i]; mean += x[i]; }
+    mean /= win;
+    let energy = 0;
+    for (let i = 0; i < win; i++) { x[i] -= mean; energy += x[i] * x[i]; }
+    if (energy < 1e-7) return 0;
+    const minLag = Math.max(2, Math.floor(rate / 1100));
+    const maxLag = Math.min(win - 8, Math.floor(rate / 55));
+    if (maxLag <= minLag) return 0;
+    const r = new Float32Array(maxLag + 1);
+    let best = 0;
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      let num = 0, d1 = 0, d2 = 0;
+      for (let i = 0; i + lag < win; i += 2) {
+        const a = x[i], b = x[i + lag];
+        num += a * b; d1 += a * a; d2 += b * b;
+      }
+      const v = num / Math.sqrt(d1 * d2 + 1e-12);
+      r[lag] = v;
+      if (v > best) best = v;
+    }
+    if (best < 0.32) return 0;
+    // 取第一个达到 0.86*best 的局部峰（基频周期，避免选到 2 倍周期）
+    let pick = 0;
+    for (let lag = minLag + 1; lag < maxLag; lag++) {
+      if (r[lag] >= best * 0.86 && r[lag] >= r[lag - 1] && r[lag] >= r[lag + 1]) { pick = lag; break; }
+    }
+    if (!pick) return 0;
+    const y0 = r[pick - 1] || 0, y1 = r[pick], y2 = r[pick + 1] || 0;
+    const den = 2 * (2 * y1 - y0 - y2);
+    const delta = den ? (y2 - y0) / den : 0;
+    const lagF = pick + Math.max(-0.5, Math.min(0.5, delta));
+    const f = rate / lagF;
+    if (!(f >= 50 && f <= 1300)) return 0;
+    return f;
+  }
+  function srcFreqOf(sample, bank) {
+    if (sample._ouF0 != null && sample._ouF0 > 0) return sample._ouF0;
+    let f = 0;
+    try { f = estimateF0(sample, sample._rate || 44100); } catch (e) { f = 0; }
+    if (!f && bank) {
+      if (!bank._baseF0) {
+        const vals = [];
+        const seen = bank._f0seen || {};
+        for (const k in seen) if (seen[k]) vals.push(seen[k]);
+        if (vals.length) { vals.sort((a, b) => a - b); bank._baseF0 = vals[vals.length >> 1]; }
+      }
+      f = bank._baseF0 || 261.6256;
+    }
+    if (!f) f = 261.6256;
+    sample._ouF0 = f;
+    if (bank) {
+      if (!bank._f0seen) bank._f0seen = {};
+      bank._f0seen[sample.length + ':' + (sample._rate || 0) + ':' + (sample._ouF0 | 0)] = f;
+    }
+    return f;
+  }
+  K.estimateF0 = estimateF0;
+
+  /* 4 点 Hermite 插值读取采样 */
+  function readSpline(sample, sp) {
+    const len = sample.length;
+    if (sp <= 0) return sample[0] || 0;
+    if (sp >= len - 1) return sample[len - 1] || 0;
+    const i = sp | 0, f = sp - i;
+    const p1 = sample[i], p2 = sample[i + 1];
+    const p0 = i > 0 ? sample[i - 1] : p1;
+    const p3 = i + 2 < len ? sample[i + 2] : p2;
+    return p1 + 0.5 * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)));
+  }
+
   /* ---------------- 单个字（音素序列）渲染到 opus ---------------- */
   async function renderNote(opts) {
     const { project, part, note, prevNote, axis, bank, sampleGetter, sr } = opts;
-    const partStartSec = axis.tickToMs(part.position) / 1000;
     const startTick = part.position + note.position;
     const endTick = startTick + note.duration;
     const startMs = axis.tickToMs(startTick);
@@ -107,57 +195,66 @@
     };
     const vel = expOf('vel'), dyn = expOf('dyn'), bre = expOf('bre'), vol = expOf('vol');
     const phonemes = pickPhonemes(note, opts);
+    const gain = 0.85 * (vel / 100) * Math.pow(10, dyn * 0.006) * Math.pow(10, (vol - 100) * 0.0015) * (1 + bre / 260);
     const voices = [];
-    for (const ph of phonemes) {
-      const phStartTick = startTick + note.duration * ph.start;
-      const phEndTick = startTick + note.duration * (ph.start + ph.len);
-      const phStartMs = axis.tickToMs(phStartTick);
-      const phEndMs = axis.tickToMs(phEndTick);
+    for (let pi = 0; pi < phonemes.length; pi++) {
+      const ph = phonemes[pi];
       const oto = bank.find(ph.symbol, note.tone);
       if (!oto) continue;
       const sample = await sampleGetter(oto.path || oto.wav);
-      if (!sample) continue;
+      if (!sample || !sample.length) continue;
       const srcRate = sample._rate || sr;
-      const srcTone = oto.tone != null ? oto.tone : 60;
-      const srcFreq = 440 * Math.pow(2, (srcTone - 69) / 12);
-      const offsetMs = Math.max(0, oto.offset || 0);
+      const lenMs = sample.length / srcRate * 1000;
+      const offsetMs = Math.max(0, Math.min(Math.max(0, lenMs - 5), oto.offset || 0));
       const preMs = Math.abs(oto.preutter || 0);
-      const overMs = Math.max(0, oto.overlap || 0);
-      const blankMs = oto.cutoff < 0 ? Math.max(0, -oto.cutoff - preMs) : 0;
-      const usableMs = Math.max(5, sample.length / srcRate * 1000 - offsetMs - blankMs);
-      const targetMs = Math.max(10, phEndMs - phStartMs + preMs + overMs);
-      const stretch = Math.min(8, Math.max(0.2, targetMs / usableMs));
-      // 输出位置（略提前一点，保证与前一个音素交叠平滑）
-      // outStart 需要是「分片内绝对时间」：音符起点 − 预叠加 − 一点余量
-      const outStart = phStartMs / 1000 - partStartSec - preMs / 1000 - 0.004;
-      // 输出长度：覆盖到音符结束（长音靠循环延长），最长 12 秒
-      const outLen = Math.max(targetMs, endMs - phStartMs + 40) / 1000;
-      const fadeIn = ph.start <= 0.0001 ? 0.006 : 0.004;
-      const fadeOut = 0.006;
-      if (opts.debug) (window.__renderDebug = window.__renderDebug || []).push({ symbol: ph.symbol, startMs, endMs, phStartMs, phEndMs, preMs, overMs, offsetMs, outStart: (phStartMs - axis.tickToMs(part.position)) / 1000 - preMs / 1000 - 0.004, srcTone, stretch, sampleLen: sample.length });
-      const gain = 0.85 * (vel / 100) * Math.pow(10, dyn * 0.006) * Math.pow(10, (vol - 100) * 0.0015) * (1 + bre / 260);
-      // 可发声区间（音频时间，与渲染起点无关）：音符窗口 [startMs, endMs] 与该音素输出区间取交集
-      // 该音素的发声窗口（毫秒，分片内时间）：从预叠加点开始，到音素结束或音符结束
-      const scopeStart = phStartMs - preMs - 4;
-      const scopeEndRaw = Math.min(phEndMs, endMs) + 25;
-      const scopeEnd = scopeEndRaw;
-      // 循环：从采样 35% 处折返到"开头 25ms 之后"的稳定段
-      const srcLenMs = sample.length / srcRate * 1000;
-      const usableLen = Math.max(60, srcLenMs - offsetMs - blankMs);
-      // 循环段必须在采样可用范围内：从预叠加后稳定段开始，到可用末尾之前结束
-      const availEndMs = Math.max(20, sample.length / srcRate * 1000 - blankMs);
-      const stableStartMs = Math.min(availEndMs - 20, offsetMs + Math.max(20, preMs * 0.5));
-      const loopSpan = Math.max(30, availEndMs - stableStartMs - 10);
+      const consMs = Math.max(0, Math.min(oto.consonant || 0, Math.max(0, lenMs - offsetMs)));
+      // cutoff：负值 = 从采样末尾往前裁；正值 = 绝对截止时间
+      let cutMs = (oto.cutoff || 0) < 0 ? lenMs + oto.cutoff : ((oto.cutoff || 0) > 0 ? oto.cutoff : lenMs);
+      cutMs = Math.max(offsetMs + 10, Math.min(lenMs, cutMs));
+      const phStartMs = startMs + (endMs - startMs) * (ph.start || 0);
+      const phEndMs = startMs + (endMs - startMs) * Math.min(1, (ph.start || 0) + (ph.len == null ? 1 : ph.len));
+      // 音符起点 = 元音起点；采样从 offset 开始播放，因此采样起点比音符起点提前 preutter
+      const outStartMs = phStartMs - preMs;
+      const isLast = pi === phonemes.length - 1;
+      // 最后一个音素让尾音延续到音符结束之后一点（自然衰减），非最后音素在交界处交给下一个音素
+      const writeEndMs = isLast ? endMs + 28 : phEndMs + 12;
+      // 循环区（固定区之后到 cutoff 之前）：元音才循环，辅音部分不拉伸
+      let loopA = offsetMs + (consMs > 0 ? consMs : Math.min(18, Math.max(4, (cutMs - offsetMs) * 0.12)));
+      let loopB = cutMs;
+      if (loopB - loopA < 30) {
+        loopA = offsetMs + Math.min(10, Math.max(2, (cutMs - offsetMs) * 0.1));
+        loopB = cutMs;
+      }
+      const srcFreq = srcFreqOf(sample, bank);
       voices.push({
-        oto, sample, srcRate, srcFreq, offsetMs, blankMs, usableMs, phStartTick, phEndTick,
-        outStart, outLen, fadeIn, fadeOut, gain, stretch, pitchAt,
-        _srcTone: srcTone, phTone: note.tone,
-        scopeStart, scopeEnd, scopeEndRaw, loopStartMs: stableStartMs, loopEndMs: stableStartMs + loopSpan
+        sample, srcRate, srcFreq, offsetMs, preMs, consMs, cutMs, loopA, loopB,
+        phStartTick: startTick, phEndTick: endTick, outStartMs, writeEndMs, isLast,
+        gain: Math.max(0.0001, gain), fadeInMs: 3, fadeOutMs: isLast ? 16 : 7, pitchAt
       });
+      if (opts.debug) {
+        (window.__renderDebug = window.__renderDebug || []).push({
+          symbol: ph.symbol, srcFreq: Math.round(srcFreq), offsetMs, preMs, consMs,
+          loopA: Math.round(loopA), loopB: Math.round(cutMs), outStartMs, writeEndMs,
+          noteStartMs: startMs, noteEndMs: endMs
+        });
+      }
     }
     return voices;
   }
 
+  /* 应用音符的音素别名覆盖（phonemeOverrides：按音素序号替换别名） */
+  function applyOverrides(note, phs) {
+    const ov = note && note.phonemeOverrides;
+    if (!ov || !ov.length || !phs || !phs.length) return phs;
+    return phs.map((px, i) => {
+      const o = ov.find(x => x && x.index === i && x.phoneme != null && x.remapped !== false);
+      if (!o) return px;
+      const sym = String(o.phoneme || '').trim();
+      if (!sym) return px;
+      return Object.assign({}, px, { symbol: sym, missing: false });
+    });
+  }
+  K.applyPhonemeOverrides = applyOverrides;
 
   /* 选择可用于当前音库的音素（缺失时按本音库重算，并从 VCV 回退到 CV） */
   function pickPhonemes(note, opts) {
@@ -177,7 +274,8 @@
     if (!usable.length) return cur;
     const sum = usable.reduce((a, b) => a + b.len, 0) || 1;
     let acc = 0;
-    return usable.map(px => { const q = Object.assign({}, px, { start: acc, len: px.len / sum }); acc += px.len / sum; return q; });
+    const norm = usable.map(px => { const q = Object.assign({}, px, { start: acc, len: px.len / sum }); acc += px.len / sum; return q; });
+    return applyOverrides(note, norm);
   }
 
   /* ---------------- 分片渲染 ---------------- */
@@ -188,93 +286,91 @@
     const { project, part, track, bank, sampleGetter, onProgress, sr = SR } = opts;
     const axis = K.timeAxis(project);
     const notes = part.notes;
-    const partStartSec = axis.tickToMs(part.position) / 1000;        // 分片起点（秒）
-    const partEndSec = partStartSec + (axis.tickToMs(part.position + part.duration) - axis.tickToMs(part.position)) / 1000;
+    const partStartMs = axis.tickToMs(part.position);
+    const partEndMs = axis.tickToMs(part.position + part.duration);
     // 音素化（带前后文）
     let prev = null;
     for (let i = 0; i < notes.length; i++) {
       const res = K.phonemize(notes[i].lyric, prev, i === 0, { bank: bank.aliases });
-      notes[i]._phonemes = res.phonemes;
-      notes[i]._phonemeError = res.phonemes.some(p => p.missing);
+      notes[i]._phonemes = applyOverrides(notes[i], res.phonemes);
+      notes[i]._phonemeError = notes[i]._phonemes.some(p => p.missing);
       if (res.vowel) prev = { vowel: res.vowel, syllable: res.syllable };
     }
-    // 预算每个音符渲染时间窗
-    const windows = [];
-    let t = Infinity, tEnd = -Infinity;
-    for (let i = 0; i < notes.length; i++) {
-      const n = notes[i];
-      const s = axis.tickToMs(part.position + n.position) / 1000;
-      const e = axis.tickToMs(part.position + n.position + n.duration) / 1000;
-      t = Math.min(t, s); tEnd = Math.max(tEnd, e);
-    }
-    if (!isFinite(t)) return { L: new Float32Array(0), R: new Float32Array(0), sr, startSec: 0, length: 0, partStartMs: axis.tickToMs(part.position) };
-    t = Math.max(0, t - PREROLL);
-    // 输出总长度 = 结尾 + 尾巴（最后一个音素可能超出音符一点点）
-    const tail = 0.15;
-    const totalSec = tEnd - t + tail;
-    const N = Math.ceil(totalSec * sr);
-    const L = new Float32Array(N), R = new Float32Array(N);
+    if (!notes.length) return { L: new Float32Array(0), R: new Float32Array(0), sr, length: 0, startMs: partStartMs, partStartMs, partEndMs };
 
+    // 先算出所有音符的音素（voices）
+    const allVoices = [];
     for (let si = 0; si < notes.length; si++) {
       const note = notes[si];
       const prevNote = si > 0 ? notes[si - 1] : null;
-      if (note.lyric && note.lyric.startsWith('+') && prevNote) { onProgress && onProgress((si + 1) / notes.length); continue; }
+      if (note.lyric && note.lyric.startsWith('+') && prevNote) { onProgress && onProgress((si + 1) / notes.length * 0.4); continue; }
       const voices = await renderNote({ project, part, note, prevNote, axis, bank, sampleGetter, sr, notes, debug: opts.debug });
-      for (const v of voices) {
-        const outStart = v.outStart;                 // 分片内音频时间（秒）
-        // 只在分片内的有效区间写入（分片起点之前的预叠加会被裁掉）
-        const a0 = Math.max(v.scopeStart / 1000 - 0.006, outStart);
-        // 写入区间：从预叠加点开始，到音符结束（超长音靠循环延长）
-        const idx0 = Math.max(0, Math.floor((a0 - t) * sr));
-        const idx1 = Math.min(N, Math.ceil((Math.min(v.scopeEndRaw / 1000 + 0.008, partEndSec) - t) * sr));
-        if (idx1 <= idx0) continue;
-        const loopA = v.loopStartMs / 1000, loopB = v.loopEndMs / 1000;
-        let a = t + idx0 / sr;                       // 当前处理的分片内音频时间
-        let srcShift = 0;                            // 循环累计折返量（秒）
-        let srcSec = v.offsetMs / 1000 + Math.max(0, a - outStart) * ((v.srcRate / sr) * v.stretch) * Math.pow(2, ((v.phTone || 60) - v._srcTone) / 12);
-        const lastSec = partEndSec;
-        for (let idx = idx0; idx < idx1; idx++, a += 1 / sr) {
-          const f0 = 440 * Math.pow(2, (v.pitchAt(Math.min(v.phEndTick, Math.max(v.phStartTick, axis.msToTick(a * 1000)))) - 69) / 12);
-          const ratio = (f0 / v.srcFreq) * (v.srcRate / sr) * v.stretch;
-          srcSec += ratio / sr;
-          let sPos = srcSec - srcShift;
-          // 折返点不能超过采样可用末尾，否则长音会“跑到空白区”变静音
-          const hardEnd = Math.max(0, (v.sample.length - 2) / v.srcRate - 0.004);
-          const bEnd = Math.min(loopB, hardEnd);
-          let endA = loopA;
-          if (bEnd > endA + 0.008) {
-            if (sPos > bEnd) {
-              const span = bEnd - endA;
-              const wrap = Math.floor((sPos - endA) / span);
-              sPos -= wrap * span;
-              srcShift += wrap * span;
-            }
-          } else if (loopA > 0) {
-            // 没有可用循环段：越过末尾后从循环起点重新开始
-            if (sPos > hardEnd) { const d = sPos - loopA; sPos = loopA + (d % Math.max(0.01, hardEnd - loopA)); srcShift = srcSec - sPos; }
-          } else {
-            // 起点就是采样开头：整体平移到可用范围内循环
-            if (sPos > hardEnd) sPos = sPos % Math.max(0.02, hardEnd);
-          }
-          const sp = sPos * v.srcRate;
-          let i0 = Math.floor(sp);
-          if (i0 < 0 || i0 >= v.sample.length - 1) continue;
-          const fr = sp - i0;
-          let val = v.sample[i0] * (1 - fr) + v.sample[i0 + 1] * fr;
-          // 包络：只在音素开头淡入，结尾（分片最后）淡出，避免缝隙咔哒声
-          const elMs = (a - outStart) * 1000;
-          let env = 1;
-          if (elMs < 6) env *= elMs / 6;
-          const untilEnd = lastSec - a;
-          if (untilEnd < 0.015) env *= Math.max(0, untilEnd / 0.015);
-          val *= env * v.gain;
-          L[idx] += val; R[idx] += val;
-        }
-      }
-      onProgress && onProgress((si + 1) / notes.length);
+      for (const v of voices) allVoices.push(v);
+      onProgress && onProgress((si + 1) / notes.length * 0.4);
       if (si % 4 === 3) await new Promise(r => setTimeout(r, 0));
     }
-    return { L, R, sr, length: N, startMs: t * 1000, partStartMs: axis.tickToMs(part.position), partEndMs: axis.tickToMs(part.position + part.duration) };
+
+    // 输出区间：分片起点 ~ 分片结尾 + 尾巴（绝对时间）
+    const t = Math.max(0, partStartMs / 1000);
+    const endMs = partEndMs + 60;
+    const totalSec = Math.max(0.01, endMs / 1000 - t);
+    const N = Math.ceil(totalSec * sr);
+    const L = new Float32Array(N), R = new Float32Array(N);
+
+    for (let vi = 0; vi < allVoices.length; vi++) {
+      const v = allVoices[vi];
+      const a0 = Math.max(v.outStartMs, partStartMs);
+      const a1 = Math.min(v.writeEndMs, partEndMs);
+      if (a1 <= a0) continue;
+      const idx0 = Math.max(0, Math.ceil((a0 / 1000 - t) * sr));
+      const idx1 = Math.min(N, Math.ceil((a1 / 1000 - t) * sr));
+      if (idx1 <= idx0) continue;
+      const { sample, srcRate, srcFreq, offsetMs, loopA, loopB, pitchAt } = v;
+      const loopLen = loopB - loopA;
+      const xfMs = Math.min(12, loopLen * 0.25);
+      const useLoop = loopLen > 25;
+      const clampTick = tk => Math.max(v.phStartTick, Math.min(v.phEndTick, tk));
+      // 起始源位置：若被分片起点裁掉了一段，则按当前音高把这段时间推进掉
+      const midiStart = pitchAt(clampTick(axis.msToTick(a0)));
+      const hzStart = 440 * Math.pow(2, (midiStart - 69) / 12);
+      let posMs = offsetMs + Math.max(0, a0 - v.outStartMs) * (hzStart / srcFreq);
+      if (useLoop && posMs >= loopB) posMs -= loopLen * Math.floor((posMs - loopB) / loopLen + 1);
+      let hz = hzStart;
+      for (let idx = idx0; idx < idx1; idx++) {
+        const curMs = (t + idx / sr) * 1000;
+        if (((idx - idx0) & 31) === 0) {
+          hz = 440 * Math.pow(2, (pitchAt(clampTick(axis.msToTick(curMs))) - 69) / 12);
+        }
+        let val;
+        if (useLoop) {
+          if (posMs >= loopB) posMs -= loopLen * Math.floor((posMs - loopB) / loopLen + 1);
+          if (posMs > loopB - xfMs) {
+            // 循环接缝：把临近 loopB 的部分与 loopA 起头交叉淡化
+            const tt = (posMs - (loopB - xfMs)) / xfMs;
+            const av = readSpline(sample, (posMs / 1000) * srcRate);
+            const bv = readSpline(sample, ((loopA + posMs - (loopB - xfMs)) / 1000) * srcRate);
+            val = av * (1 - tt) + bv * tt;
+          } else {
+            val = readSpline(sample, (posMs / 1000) * srcRate);
+          }
+        } else {
+          if (posMs >= loopB) break;
+          val = readSpline(sample, (posMs / 1000) * srcRate);
+        }
+        // 包络：音素开头淡入、结尾淡出
+        let env = 1;
+        const relIn = curMs - v.outStartMs;
+        if (relIn < v.fadeInMs) env *= Math.max(0, relIn / v.fadeInMs);
+        const relOut = a1 - curMs;
+        if (relOut < v.fadeOutMs) env *= Math.max(0, relOut / v.fadeOutMs);
+        const outv = val * env * v.gain;
+        L[idx] += outv; R[idx] += outv;
+        posMs += (hz / srcFreq) * (1000 / sr);
+      }
+      if ((vi & 7) === 7) { await new Promise(r => setTimeout(r, 0)); onProgress && onProgress(0.4 + 0.6 * (vi + 1) / allVoices.length); }
+    }
+    onProgress && onProgress(1);
+    return { L, R, sr, length: N, startMs: t * 1000, partStartMs, partEndMs };
   }
   K.renderPart = renderPart;
   K.__engineVer = 'v3-debug';
