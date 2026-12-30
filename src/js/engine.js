@@ -43,6 +43,55 @@
   }
   K.decodeToFloat = decodeToFloat;
 
+  /* ---------------- UTAU .frq（FREQ0003）解析 ----------------
+     原版 WorldlineRenderer 对 UTAU 声库优先用 .frq 里的逐帧基频（SourceF0），
+     这里同样解析它，作为采样基频的首选来源，避免噪声/辅音让 YIN 估偏。 */
+  function parseFrq(buf) {
+    try {
+      const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+      if (u8.length < 44) return null;
+      let head = '';
+      for (let i = 0; i < 8; i++) head += String.fromCharCode(u8[i]);
+      if (head !== 'FREQ0003') return null;
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+      const hopSize = dv.getInt32(8, true);
+      const averageF0 = dv.getFloat64(12, true);
+      const length = dv.getInt32(36, true);
+      if (!(length > 0) || 40 + length * 16 > u8.length) return null;
+      const f0 = new Float32Array(length), amp = new Float32Array(length);
+      for (let i = 0; i < length; i++) {
+        f0[i] = dv.getFloat64(40 + i * 16, true);
+        amp[i] = dv.getFloat64(48 + i * 16, true);
+      }
+      return { hopSize: hopSize > 0 ? hopSize : 256, averageF0, f0, amp, wavSampleRate: 44100 };
+    } catch (e) { return null; }
+  }
+  K.parseFrq = parseFrq;
+
+  /* 取 frq 在 [startMs, endMs] 区间内有声帧的中位数基频 */
+  function frqFreqOf(sample, startMs, endMs) {
+    const frq = sample && sample._frq;
+    if (!frq || !frq.f0 || !frq.f0.length) return 0;
+    const sr = frq.wavSampleRate || 44100, hop = frq.hopSize || 256;
+    const i0 = Math.max(0, Math.floor(startMs * sr / 1000 / hop));
+    const i1 = Math.min(frq.f0.length, Math.ceil(endMs * sr / 1000 / hop));
+    const vals = [];
+    for (let i = i0; i < i1; i++) {
+      const f = frq.f0[i];
+      if (f > 60 && f < 1500) vals.push(f);
+    }
+    if (vals.length < 2) {
+      for (let i = 0; i < frq.f0.length; i++) {
+        const f = frq.f0[i];
+        if (f > 60 && f < 1500) vals.push(f);
+      }
+    }
+    if (!vals.length) return frq.averageF0 > 60 && frq.averageF0 < 1500 ? frq.averageF0 : 0;
+    vals.sort((a, b) => a - b);
+    return vals[vals.length >> 1];
+  }
+  K.frqFreqOf = frqFreqOf;
+
   /* ---------------- 采样基频估计（YIN / CMND，多窗口取中位数） ---------------- */
   function yinF0(x, rate, minF, maxF) {
     const n = x.length;
@@ -463,7 +512,11 @@
         const durMs = Math.max(1, endMs - posMs);
 
         const offsetMs = Math.max(0, Math.min(oto.offset || 0, Math.max(0, lenMs - 5)));
-        let cutMs = (oto.cutoff || 0) < 0 ? lenMs + (oto.cutoff || 0) : ((oto.cutoff || 0) > 0 ? (oto.cutoff || 0) : lenMs);
+        // UTAU oto 语义（与原版 VoicebankErrorChecker / SharpWavtool 一致）：
+        // cutoff > 0 是“末尾静音长度”（结束 = 采样总长 - cutoff）；
+        // cutoff < 0 是“从 offset 起算的时长”（结束 = offset - cutoff）。
+        const cutVal = oto.cutoff || 0;
+        let cutMs = cutVal < 0 ? offsetMs - cutVal : lenMs - cutVal;
         cutMs = Math.max(offsetMs + 5, Math.min(lenMs, cutMs));
         let consMs = Math.max(0, Math.min(oto.consonant || 0, cutMs - offsetMs));
         const vel = noteExp(project, note, 'vel', pi);
@@ -558,7 +611,9 @@
       p.outStartMs = p.posMs - p.preutter;
       p.outEndMs = p.posMs + p4x;
       p.outLenMs = Math.max(2, p.outEndMs - p.outStartMs);
-      p.srcFreq = srcFreqOf(p.sample, bank);
+      const frqF = frqFreqOf(p.sample, p.offsetMs + p.consMs, p.cutMs);
+      p.frqF0 = frqF > 0;
+      p.srcFreq = frqF > 0 ? frqF : srcFreqOf(p.sample, bank);
       p.wavMax = sampleMax(p.sample);
       p.consSpeed = 1 / Math.max(0.01, p.stretch);
       p.dstConsMs = Math.min(p.outLenMs, p.consMs / p.consSpeed);
@@ -669,7 +724,7 @@
 
   function synthVowelPsola(v, srOut, pitchCurve, axis, N) {
     if (K.usePsola === false) return null;
-    if (!(v.sample && v.sample._f0conf >= 0.42)) return null;
+    if (!(v.sample && (v.sample._f0conf >= 0.42 || v.frqF0))) return null;
     if (!(v.srcFreq >= 60 && v.srcFreq <= 1000)) return null;
     const marks = buildPsolaMarks(v);
     if (!marks || marks.length < 3) return null;
@@ -700,7 +755,11 @@
       let sLocal = (tMs - v.dstConsMs) * v.vowelSpeed;
       if (sLocal < 0) sLocal = 0;
       if (sLocal > srcVowelMs) sLocal = srcVowelMs;
-      let k = Math.round(sLocal / TsMs);
+      let kf = sLocal / TsMs;
+      if (kf < 0) kf = 0;
+      // 长音：在源元音段内循环使用标记（否则会一直停在最后一个标记上，音色变呆）
+      if (kf >= marks.length - 1) kf = ((kf - 1) % Math.max(1, marks.length - 2)) + 1;
+      let k = Math.round(kf);
       if (k < 0) k = 0;
       if (k >= marks.length) k = marks.length - 1;
       const m = marks[k];
@@ -845,7 +904,7 @@
       }
       if (opts.debug) {
         (window.__renderDebug = window.__renderDebug || []).push({
-          symbol: v.symbol, srcFreq: Math.round(v.srcFreq), offsetMs: Math.round(v.offsetMs), cutMs: Math.round(v.cutMs),
+          symbol: v.symbol, srcFreq: Math.round(v.srcFreq), frq: !!v.frqF0, offsetMs: Math.round(v.offsetMs), cutMs: Math.round(v.cutMs),
           preutter: Math.round(v.preutter), overlap: Math.round(v.overlap),
           tailIntrude: Math.round(v.tailIntrude), tailOverlap: Math.round(v.tailOverlap),
           dstConsMs: Math.round(v.dstConsMs), vowelSpeed: +v.vowelSpeed.toFixed(3),

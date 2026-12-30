@@ -48,7 +48,9 @@
   };
 
   /* ---- 默认音高/颤音（与 NotePresets.Default 一致） ---- */
-  K.PORTAMENTO = { length: 80, start: -40 };
+  // 默认弯音控制点放在音符内部（0..80ms），不能伸到上一个音符的尾部，
+  // 否则相邻音符的尾音会被提前“拉”到下一个音符的音高（听感像尾音突然升调）
+  K.PORTAMENTO = { length: 80, start: 0 };
   // OpenUtau 的 UVibrato 默认 length = 0（新建音符默认没有颤音）
   K.VIBRATO = { length: 0, period: 175, depth: 25, in: 10, out: 10, shift: 0, drift: 0, volLink: 0 };
   K.VIBRATO_ON = 75;
@@ -194,6 +196,11 @@
           n.pitch = { snapFirst: true, data: [{ X: pp.start, Y: 0, shape: 'io' }, { X: pp.start + pp.length, Y: 0, shape: 'io' }] };
         }
         n.pitch.data = n.pitch.data.map(d => ({ X: d.X ?? 0, Y: d.Y ?? 0, shape: d.shape ?? 'io' }));
+        // 旧版网页给新音符写的默认点 (-40..40, 0) 会伸进上一个音符尾部；迁移到音符内 0..80
+        if (n.pitch.data.length === 2 && n.pitch.data[0].X === -40 && n.pitch.data[1].X === 40
+          && !n.pitch.data[0].Y && !n.pitch.data[1].Y) {
+          n.pitch.data[0].X = 0; n.pitch.data[1].X = 80;
+        }
         n.vibrato = Object.assign({}, K.VIBRATO, n.vibrato || {});
         if (migVib && n.vibrato.length === 75 && n.vibrato.period === 175 && n.vibrato.depth === 25
           && n.vibrato.in === 10 && n.vibrato.out === 10 && !n.vibrato.shift && !n.vibrato.drift && !n.vibrato.volLink) {

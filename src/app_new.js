@@ -1061,28 +1061,36 @@ async function previewTone(tone) {
   if (!A.singers.length) { toast('还没有歌手声库'); return; }
   const tr = selTrack();
   const singer = await K.loadBank(tr && tr.singer ? tr.singer : A.singers[0].id);
-  const sym = ['a', 'i', 'u', 'e', 'o'][tone % 5];
-  const oto = singer.lookup.find(sym, tone);
+  // 按当前歌手声库选“a”对应的真实别名（日文声库是「あ」，不能用罗马字 a 直接查）
+  const pn = K.phonemize(K.DEFAULT_LYRIC, null, true, { bank: singer.aliases });
+  const sym = (pn.phonemes && pn.phonemes[0] && pn.phonemes[0].symbol) || K.DEFAULT_LYRIC;
+  let oto = singer.find(sym, tone);
+  if (!oto) oto = singer.find(K.normalizeAlias(sym).replace(/^.\s?/, ''), tone) || singer.find(K.normalizeAlias(sym), tone);
   if (!oto) { toast(noteName(tone) + '  ·  声库缺少 ' + sym); return; }
   const sample = await singer.sample(oto.path);
-  if (!sample) return;
-  const ctx = K.Render.audioCtx || (K.Render.audioCtx = new AudioContext({ sampleRate: 44100 }));
-  if (ctx.state === 'suspended') await ctx.resume();
-  const dur = 0.6;
-  const off = new OfflineAudioContext(1, Math.ceil(dur * 44100), 44100);
-  const buf = off.createBuffer(1, Math.ceil(dur * 44100), 44100);
-  const out = buf.getChannelData(0);
-  const srcRate = sample._rate || 44100;
-  const ratio = Math.pow(2, (59 - (oto.tone != null ? oto.tone : 60)) / 12) * srcRate / 44100;
-  const start = Math.max(0, (oto.offset || 0) * srcRate);
-  for (let i = 0; i < out.length; i++) {
-    const sp = start + i * ratio;
-    const i0 = Math.floor(sp);
-    if (i0 < 0 || i0 >= sample.length - 1) break;
-    const f = sp - i0;
-    out[i] = (sample[i0] * (1 - f) + sample[i0 + 1] * f) * Math.min(1, i / 200, (out.length - i) / 800) * 0.8;
-  }
-  const ps = ctx.createBufferSource(); ps.buffer = buf; ps.connect(ctx.destination); ps.start();
+  if (!sample || !sample.length) return;
+  const srate = sample._rate || 44100;
+  // 采样原始音高（优先 .frq / 已缓存估计），据此换算播放速率 → 严格落在点击的音高上
+  let f = K.frqFreqOf ? K.frqFreqOf(sample, (oto.offset || 0) + (oto.consonant || 0), sample.length / srate * 1000) : 0;
+  if (!f) f = sample._ouF0 || (K.estimateF0 ? K.estimateF0(sample, srate) : 0);
+  if (!f) f = 261.6256;
+  sample._ouF0 = f;
+  const ctx = await K.Render.ensureContext();
+  const buf = ctx.createBuffer(1, sample.length, srate);
+  buf.copyToChannel(sample, 0);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.playbackRate.value = (440 * Math.pow(2, (tone - 69) / 12)) / f;
+  const g = ctx.createGain();
+  src.connect(g).connect(ctx.destination);
+  const now = ctx.currentTime;
+  const startSec = Math.max(0, ((oto.offset || 0) + (oto.consonant || 0) * 0.4) / 1000);
+  g.gain.setValueAtTime(0.0001, now);
+  g.gain.linearRampToValueAtTime(0.5, now + 0.012);
+  g.gain.setValueAtTime(0.5, now + 0.32);
+  g.gain.linearRampToValueAtTime(0.0001, now + 0.45);
+  src.start(now, startSec);
+  src.stop(now + 0.48);
 }
 
 /* ---------------- 走带点选分片 ---------------- */
@@ -1542,7 +1550,7 @@ function exportAudio() {
               if (!singer) continue;
               const partsOut = [];
               for (const pt of U.partsOf(A.project, tr.no)) {
-                partsOut.push({ data: await K.renderPart({ project: A.project, part: pt, track: tr, bank: singer, sampleGetter: p => singer.sample(p), onProgress: f => showBusy('导出轨道 ' + i, f) }), volume: tr.Volume, pan: tr.Pan });
+                partsOut.push({ data: await K.renderPart({ project: A.project, part: pt, track: tr, bank: singer, sampleGetter: p => singer.sample(p), sr: 44100, onProgress: f => showBusy('导出轨道 ' + i, f) }), volume: tr.Volume, pan: tr.Pan });
               }
               if (partsOut.length) downloadBlob(K.encodeWav(K.mixdown(partsOut, totalSec, 44100, false), bits), (songTitle() || 'song') + '_Track' + i + '.wav');
             }

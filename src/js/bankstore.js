@@ -469,6 +469,20 @@
           arr = await K.decodeToFloat(buf);
           break;
         }
+        if (arr && K.parseFrq) {
+          // 优先读同名 .frq（UTAU 的 FREQ0003，记录逐帧基频；原版 Worldline 也优先用它）
+          const toFrq = p => p.replace(/(\.[^./]+)$/, (m, ext) => '_' + ext.slice(1) + '.frq');
+          const tried = new Set();
+          for (const cand of candidates.concat(obj ? [obj.path] : [])) {
+            const fp = toFrq(cand);
+            if (tried.has(fp)) continue;
+            tried.add(fp);
+            const fb = await K.idb.get('files', meta.id + ':' + fp);
+            if (!fb) continue;
+            const frq = K.parseFrq(await fb.arrayBuffer());
+            if (frq) { arr._frq = frq; break; }
+          }
+        }
         if (arr && obj) sampleCache.set(obj.path.toLowerCase(), arr);
         sampleCache.set(key, arr || null);
         return arr || null;

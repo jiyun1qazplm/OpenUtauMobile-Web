@@ -985,7 +985,9 @@ safe-buffer/index.js:
   };
 
   /* ---- 默认音高/颤音（与 NotePresets.Default 一致） ---- */
-  K.PORTAMENTO = { length: 80, start: -40 };
+  // 默认弯音控制点放在音符内部（0..80ms），不能伸到上一个音符的尾部，
+  // 否则相邻音符的尾音会被提前“拉”到下一个音符的音高（听感像尾音突然升调）
+  K.PORTAMENTO = { length: 80, start: 0 };
   // OpenUtau 的 UVibrato 默认 length = 0（新建音符默认没有颤音）
   K.VIBRATO = { length: 0, period: 175, depth: 25, in: 10, out: 10, shift: 0, drift: 0, volLink: 0 };
   K.VIBRATO_ON = 75;
@@ -1131,6 +1133,11 @@ safe-buffer/index.js:
           n.pitch = { snapFirst: true, data: [{ X: pp.start, Y: 0, shape: 'io' }, { X: pp.start + pp.length, Y: 0, shape: 'io' }] };
         }
         n.pitch.data = n.pitch.data.map(d => ({ X: d.X ?? 0, Y: d.Y ?? 0, shape: d.shape ?? 'io' }));
+        // 旧版网页给新音符写的默认点 (-40..40, 0) 会伸进上一个音符尾部；迁移到音符内 0..80
+        if (n.pitch.data.length === 2 && n.pitch.data[0].X === -40 && n.pitch.data[1].X === 40
+          && !n.pitch.data[0].Y && !n.pitch.data[1].Y) {
+          n.pitch.data[0].X = 0; n.pitch.data[1].X = 80;
+        }
         n.vibrato = Object.assign({}, K.VIBRATO, n.vibrato || {});
         if (migVib && n.vibrato.length === 75 && n.vibrato.period === 175 && n.vibrato.depth === 25
           && n.vibrato.in === 10 && n.vibrato.out === 10 && !n.vibrato.shift && !n.vibrato.drift && !n.vibrato.volLink) {
@@ -1688,6 +1695,55 @@ safe-buffer/index.js:
   }
   K.decodeToFloat = decodeToFloat;
 
+  /* ---------------- UTAU .frq（FREQ0003）解析 ----------------
+     原版 WorldlineRenderer 对 UTAU 声库优先用 .frq 里的逐帧基频（SourceF0），
+     这里同样解析它，作为采样基频的首选来源，避免噪声/辅音让 YIN 估偏。 */
+  function parseFrq(buf) {
+    try {
+      const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+      if (u8.length < 44) return null;
+      let head = '';
+      for (let i = 0; i < 8; i++) head += String.fromCharCode(u8[i]);
+      if (head !== 'FREQ0003') return null;
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+      const hopSize = dv.getInt32(8, true);
+      const averageF0 = dv.getFloat64(12, true);
+      const length = dv.getInt32(36, true);
+      if (!(length > 0) || 40 + length * 16 > u8.length) return null;
+      const f0 = new Float32Array(length), amp = new Float32Array(length);
+      for (let i = 0; i < length; i++) {
+        f0[i] = dv.getFloat64(40 + i * 16, true);
+        amp[i] = dv.getFloat64(48 + i * 16, true);
+      }
+      return { hopSize: hopSize > 0 ? hopSize : 256, averageF0, f0, amp, wavSampleRate: 44100 };
+    } catch (e) { return null; }
+  }
+  K.parseFrq = parseFrq;
+
+  /* 取 frq 在 [startMs, endMs] 区间内有声帧的中位数基频 */
+  function frqFreqOf(sample, startMs, endMs) {
+    const frq = sample && sample._frq;
+    if (!frq || !frq.f0 || !frq.f0.length) return 0;
+    const sr = frq.wavSampleRate || 44100, hop = frq.hopSize || 256;
+    const i0 = Math.max(0, Math.floor(startMs * sr / 1000 / hop));
+    const i1 = Math.min(frq.f0.length, Math.ceil(endMs * sr / 1000 / hop));
+    const vals = [];
+    for (let i = i0; i < i1; i++) {
+      const f = frq.f0[i];
+      if (f > 60 && f < 1500) vals.push(f);
+    }
+    if (vals.length < 2) {
+      for (let i = 0; i < frq.f0.length; i++) {
+        const f = frq.f0[i];
+        if (f > 60 && f < 1500) vals.push(f);
+      }
+    }
+    if (!vals.length) return frq.averageF0 > 60 && frq.averageF0 < 1500 ? frq.averageF0 : 0;
+    vals.sort((a, b) => a - b);
+    return vals[vals.length >> 1];
+  }
+  K.frqFreqOf = frqFreqOf;
+
   /* ---------------- 采样基频估计（YIN / CMND，多窗口取中位数） ---------------- */
   function yinF0(x, rate, minF, maxF) {
     const n = x.length;
@@ -2108,7 +2164,11 @@ safe-buffer/index.js:
         const durMs = Math.max(1, endMs - posMs);
 
         const offsetMs = Math.max(0, Math.min(oto.offset || 0, Math.max(0, lenMs - 5)));
-        let cutMs = (oto.cutoff || 0) < 0 ? lenMs + (oto.cutoff || 0) : ((oto.cutoff || 0) > 0 ? (oto.cutoff || 0) : lenMs);
+        // UTAU oto 语义（与原版 VoicebankErrorChecker / SharpWavtool 一致）：
+        // cutoff > 0 是“末尾静音长度”（结束 = 采样总长 - cutoff）；
+        // cutoff < 0 是“从 offset 起算的时长”（结束 = offset - cutoff）。
+        const cutVal = oto.cutoff || 0;
+        let cutMs = cutVal < 0 ? offsetMs - cutVal : lenMs - cutVal;
         cutMs = Math.max(offsetMs + 5, Math.min(lenMs, cutMs));
         let consMs = Math.max(0, Math.min(oto.consonant || 0, cutMs - offsetMs));
         const vel = noteExp(project, note, 'vel', pi);
@@ -2203,7 +2263,9 @@ safe-buffer/index.js:
       p.outStartMs = p.posMs - p.preutter;
       p.outEndMs = p.posMs + p4x;
       p.outLenMs = Math.max(2, p.outEndMs - p.outStartMs);
-      p.srcFreq = srcFreqOf(p.sample, bank);
+      const frqF = frqFreqOf(p.sample, p.offsetMs + p.consMs, p.cutMs);
+      p.frqF0 = frqF > 0;
+      p.srcFreq = frqF > 0 ? frqF : srcFreqOf(p.sample, bank);
       p.wavMax = sampleMax(p.sample);
       p.consSpeed = 1 / Math.max(0.01, p.stretch);
       p.dstConsMs = Math.min(p.outLenMs, p.consMs / p.consSpeed);
@@ -2314,7 +2376,7 @@ safe-buffer/index.js:
 
   function synthVowelPsola(v, srOut, pitchCurve, axis, N) {
     if (K.usePsola === false) return null;
-    if (!(v.sample && v.sample._f0conf >= 0.42)) return null;
+    if (!(v.sample && (v.sample._f0conf >= 0.42 || v.frqF0))) return null;
     if (!(v.srcFreq >= 60 && v.srcFreq <= 1000)) return null;
     const marks = buildPsolaMarks(v);
     if (!marks || marks.length < 3) return null;
@@ -2345,7 +2407,11 @@ safe-buffer/index.js:
       let sLocal = (tMs - v.dstConsMs) * v.vowelSpeed;
       if (sLocal < 0) sLocal = 0;
       if (sLocal > srcVowelMs) sLocal = srcVowelMs;
-      let k = Math.round(sLocal / TsMs);
+      let kf = sLocal / TsMs;
+      if (kf < 0) kf = 0;
+      // 长音：在源元音段内循环使用标记（否则会一直停在最后一个标记上，音色变呆）
+      if (kf >= marks.length - 1) kf = ((kf - 1) % Math.max(1, marks.length - 2)) + 1;
+      let k = Math.round(kf);
       if (k < 0) k = 0;
       if (k >= marks.length) k = marks.length - 1;
       const m = marks[k];
@@ -2490,7 +2556,7 @@ safe-buffer/index.js:
       }
       if (opts.debug) {
         (window.__renderDebug = window.__renderDebug || []).push({
-          symbol: v.symbol, srcFreq: Math.round(v.srcFreq), offsetMs: Math.round(v.offsetMs), cutMs: Math.round(v.cutMs),
+          symbol: v.symbol, srcFreq: Math.round(v.srcFreq), frq: !!v.frqF0, offsetMs: Math.round(v.offsetMs), cutMs: Math.round(v.cutMs),
           preutter: Math.round(v.preutter), overlap: Math.round(v.overlap),
           tailIntrude: Math.round(v.tailIntrude), tailOverlap: Math.round(v.tailOverlap),
           dstConsMs: Math.round(v.dstConsMs), vowelSpeed: +v.vowelSpeed.toFixed(3),
@@ -3042,6 +3108,20 @@ safe-buffer/index.js:
           const buf = await blob.arrayBuffer();
           arr = await K.decodeToFloat(buf);
           break;
+        }
+        if (arr && K.parseFrq) {
+          // 优先读同名 .frq（UTAU 的 FREQ0003，记录逐帧基频；原版 Worldline 也优先用它）
+          const toFrq = p => p.replace(/(\.[^./]+)$/, (m, ext) => '_' + ext.slice(1) + '.frq');
+          const tried = new Set();
+          for (const cand of candidates.concat(obj ? [obj.path] : [])) {
+            const fp = toFrq(cand);
+            if (tried.has(fp)) continue;
+            tried.add(fp);
+            const fb = await K.idb.get('files', meta.id + ':' + fp);
+            if (!fb) continue;
+            const frq = K.parseFrq(await fb.arrayBuffer());
+            if (frq) { arr._frq = frq; break; }
+          }
         }
         if (arr && obj) sampleCache.set(obj.path.toLowerCase(), arr);
         sampleCache.set(key, arr || null);
@@ -4744,28 +4824,36 @@ async function previewTone(tone) {
   if (!A.singers.length) { toast('还没有歌手声库'); return; }
   const tr = selTrack();
   const singer = await K.loadBank(tr && tr.singer ? tr.singer : A.singers[0].id);
-  const sym = ['a', 'i', 'u', 'e', 'o'][tone % 5];
-  const oto = singer.lookup.find(sym, tone);
+  // 按当前歌手声库选“a”对应的真实别名（日文声库是「あ」，不能用罗马字 a 直接查）
+  const pn = K.phonemize(K.DEFAULT_LYRIC, null, true, { bank: singer.aliases });
+  const sym = (pn.phonemes && pn.phonemes[0] && pn.phonemes[0].symbol) || K.DEFAULT_LYRIC;
+  let oto = singer.find(sym, tone);
+  if (!oto) oto = singer.find(K.normalizeAlias(sym).replace(/^.\s?/, ''), tone) || singer.find(K.normalizeAlias(sym), tone);
   if (!oto) { toast(noteName(tone) + '  ·  声库缺少 ' + sym); return; }
   const sample = await singer.sample(oto.path);
-  if (!sample) return;
-  const ctx = K.Render.audioCtx || (K.Render.audioCtx = new AudioContext({ sampleRate: 44100 }));
-  if (ctx.state === 'suspended') await ctx.resume();
-  const dur = 0.6;
-  const off = new OfflineAudioContext(1, Math.ceil(dur * 44100), 44100);
-  const buf = off.createBuffer(1, Math.ceil(dur * 44100), 44100);
-  const out = buf.getChannelData(0);
-  const srcRate = sample._rate || 44100;
-  const ratio = Math.pow(2, (59 - (oto.tone != null ? oto.tone : 60)) / 12) * srcRate / 44100;
-  const start = Math.max(0, (oto.offset || 0) * srcRate);
-  for (let i = 0; i < out.length; i++) {
-    const sp = start + i * ratio;
-    const i0 = Math.floor(sp);
-    if (i0 < 0 || i0 >= sample.length - 1) break;
-    const f = sp - i0;
-    out[i] = (sample[i0] * (1 - f) + sample[i0 + 1] * f) * Math.min(1, i / 200, (out.length - i) / 800) * 0.8;
-  }
-  const ps = ctx.createBufferSource(); ps.buffer = buf; ps.connect(ctx.destination); ps.start();
+  if (!sample || !sample.length) return;
+  const srate = sample._rate || 44100;
+  // 采样原始音高（优先 .frq / 已缓存估计），据此换算播放速率 → 严格落在点击的音高上
+  let f = K.frqFreqOf ? K.frqFreqOf(sample, (oto.offset || 0) + (oto.consonant || 0), sample.length / srate * 1000) : 0;
+  if (!f) f = sample._ouF0 || (K.estimateF0 ? K.estimateF0(sample, srate) : 0);
+  if (!f) f = 261.6256;
+  sample._ouF0 = f;
+  const ctx = await K.Render.ensureContext();
+  const buf = ctx.createBuffer(1, sample.length, srate);
+  buf.copyToChannel(sample, 0);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.playbackRate.value = (440 * Math.pow(2, (tone - 69) / 12)) / f;
+  const g = ctx.createGain();
+  src.connect(g).connect(ctx.destination);
+  const now = ctx.currentTime;
+  const startSec = Math.max(0, ((oto.offset || 0) + (oto.consonant || 0) * 0.4) / 1000);
+  g.gain.setValueAtTime(0.0001, now);
+  g.gain.linearRampToValueAtTime(0.5, now + 0.012);
+  g.gain.setValueAtTime(0.5, now + 0.32);
+  g.gain.linearRampToValueAtTime(0.0001, now + 0.45);
+  src.start(now, startSec);
+  src.stop(now + 0.48);
 }
 
 /* ---------------- 走带点选分片 ---------------- */
@@ -5225,7 +5313,7 @@ function exportAudio() {
               if (!singer) continue;
               const partsOut = [];
               for (const pt of U.partsOf(A.project, tr.no)) {
-                partsOut.push({ data: await K.renderPart({ project: A.project, part: pt, track: tr, bank: singer, sampleGetter: p => singer.sample(p), onProgress: f => showBusy('导出轨道 ' + i, f) }), volume: tr.Volume, pan: tr.Pan });
+                partsOut.push({ data: await K.renderPart({ project: A.project, part: pt, track: tr, bank: singer, sampleGetter: p => singer.sample(p), sr: 44100, onProgress: f => showBusy('导出轨道 ' + i, f) }), volume: tr.Volume, pan: tr.Pan });
               }
               if (partsOut.length) downloadBlob(K.encodeWav(K.mixdown(partsOut, totalSec, 44100, false), bits), (songTitle() || 'song') + '_Track' + i + '.wav');
             }
