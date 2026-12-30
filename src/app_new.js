@@ -2231,7 +2231,15 @@ function bindSingerImport() {
     });
     setTimeout(() => {
       $('#fileSingerZip').onchange = e => { const f = e.target.files[0]; if (f) { $$('.popup-backdrop').forEach(b => b.remove()); openSingerWizard(f); } };
-      $('#fileSingerDir').onchange = e => { if (e.target.files.length) { $$('.popup-backdrop').forEach(b => b.remove()); installSingerFiles(e.target, null, 'utf-8'); } };
+      $('#fileSingerDir').onchange = e => {
+        if (!e.target.files.length) return;
+        $$('.popup-backdrop').forEach(b => b.remove());
+        if (e.target.files.length === 1 && !e.target.files[0].webkitRelativePath) {
+          openPopup({ title: '无法读取文件夹', body: `<div class="popup-empty">当前浏览器不支持“从文件夹安装”，只拿到了 1 个文件。请把声库打包成 <b>.zip</b> 后用“从 zip 安装”。</div>`, buttons: [{ text: '好的' }] });
+          return;
+        }
+        installSingerFiles(e.target, null, 'utf-8');
+      };
     }, 50);
   };
 }
@@ -2265,7 +2273,7 @@ function openSingerWizard(file) {
     $('#sample1', pop).textContent = '正在读取…';
     try {
       const r = await K.previewZip(file, archiveEnc, textEnc);
-      $('#sample1', pop).textContent = r.names.join('\n');
+      $('#sample1', pop).textContent = r.names.length ? r.names.join('\n') : '（压缩包是空的，或不是有效的 zip 文件）';
       $('#sample2', pop).textContent = r.texts.length ? r.texts.join('\n') : '（压缩包里没有 character.txt / oto.ini）';
     } catch (e) { $('#sample1', pop).textContent = '读取失败：' + e.message; $('#sample2', pop).textContent = ''; }
   };
@@ -2303,8 +2311,9 @@ async function copyImportDiagnostics(list) {
 }
 async function installSingerFiles(input, archiveEnc, textEnc) {
   showBusy('正在解包声库', 0.1);
+  let map = null;
   try {
-    const map = await K.collectFiles(input, archiveEnc);
+    map = await K.collectFiles(input, archiveEnc);
     showBusy('正在读取 oto.ini', 0.5);
     const list = await K.importVoicebank(map, { textEncoding: textEnc });
     hideBusy();
@@ -2322,7 +2331,15 @@ async function installSingerFiles(input, archiveEnc, textEnc) {
     }
   } catch (e) {
     hideBusy();
-    openPopup({ title: '安装失败', body: `<div class="popup-empty">${esc(e.message)}</div>`, buttons: [{ text: '关闭' }] });
+    const names = map ? [...map.keys()].filter(p => !(K.isJunkPath && K.isJunkPath(p))) : [];
+    const sample = names.slice(0, 12).map(n => '· ' + n).join('\n');
+    const isDirInput = !(input instanceof File);
+    let detail = '';
+    if (map) {
+      detail = `<div class="popup-empty" style="margin-top:10px;font-size:12px;line-height:1.7;text-align:left;max-height:34vh;overflow:auto">共读取到 ${names.length} 个文件${names.length ? '，例如：<br><code style="white-space:pre-wrap;word-break:break-all">' + esc(sample) + (names.length > 12 ? '\n…' : '') + '</code>' : ''}</div>`;
+      if (isDirInput) detail += `<div class="popup-empty" style="margin-top:8px;font-size:12px">手机浏览器可能不支持直接选择文件夹，请把声库压缩成 <b>.zip</b> 后再用“从 zip 安装”。</div>`;
+    }
+    openPopup({ title: '安装失败', body: `<div class="popup-empty">${esc(e.message)}</div>${detail}`, buttons: [{ text: '关闭' }] });
   }
 }
 

@@ -90,20 +90,52 @@
   }
   K.listZipEntries = listZipEntries;
 
+  /* 过滤压缩包里的系统垃圾条目（macOS 资源叉、__MACOSX、Windows 缩略图等） */
+  function isJunkPath(path) {
+    const p = String(path || '').replace(/\\/g, '/');
+    if (!p) return true;
+    const segs = p.split('/');
+    const base = segs[segs.length - 1];
+    if (segs.indexOf('__MACOSX') >= 0) return true;
+    if (base === '.DS_Store' || base === 'Thumbs.db' || base === 'desktop.ini') return true;
+    if (base.startsWith('._')) return true;
+    return false;
+  }
+  K.isJunkPath = isJunkPath;
+
+  async function unzipAll(bytes, archiveEnc) {
+    const out = new Map();
+    const rd = await openZip(bytes, archiveEnc);
+    const entries = await rd.getEntries();
+    for (const ent of entries) {
+      if (ent.directory) continue;
+      const data = await ent.getData(new g.zipjs.Uint8ArrayWriter());
+      out.set(ent.filename.replace(/\\/g, '/'), new Blob([data]));
+    }
+    await rd.close();
+    return out;
+  }
+
+  /* 解压；如果包里没有声库文件而只是套了一个 zip（网盘/下载站重新打包很常见），自动再解一层 */
+  async function collectZipDeep(bytes, archiveEnc, depth) {
+    const top = await unzipAll(bytes, archiveEnc);
+    const hasBank = [...top.keys()].some(p => !isJunkPath(p) && /(character\.txt|oto\.ini)$/i.test(p));
+    const inner = [...top.entries()].filter(([p]) => !isJunkPath(p) && /\.zip$/i.test(p));
+    if (!hasBank && inner.length === 1 && depth < 2) {
+      try {
+        const sub = await collectZipDeep(new Uint8Array(await inner[0][1].arrayBuffer()), null, depth + 1);
+        if (sub.size) return sub;
+      } catch (e) { }
+    }
+    return top;
+  }
+
   /* 展开成 Map<path, Blob>（zip 或文件夹） */
   async function collectFiles(input, archiveEnc) {
     const out = new Map();
     if (input instanceof File && /\.zip$/i.test(input.name)) {
       const bytes = new Uint8Array(await input.arrayBuffer());
-      const rd = await openZip(bytes, archiveEnc);
-      const entries = await rd.getEntries();
-      for (const ent of entries) {
-        if (ent.directory) continue;
-        const data = await ent.getData(new g.zipjs.Uint8ArrayWriter());
-        out.set(ent.filename.replace(/\\/g, '/'), new Blob([data]));
-      }
-      await rd.close();
-      return out;
+      return collectZipDeep(bytes, archiveEnc, 0);
     }
     const files = input.files ? Array.from(input.files) : Array.from(input);
     for (const f of files) {
@@ -143,20 +175,31 @@
   }
   K.readText = readText;
 
-  /* 在文件集合里找到所有声库根目录（含 character.txt） */
+  /* 在文件集合里找到所有声库根目录（含 character.txt）；
+     有些声库包没有 character.txt，则按 oto.ini 所在目录识别 */
   function findBanks(files) {
-    const roots = [];
-    for (const path of files.keys()) {
+    const keys = [...files.keys()].map(p => String(p).replace(/\\/g, '/')).filter(p => !isJunkPath(p));
+    let roots = [];
+    for (const path of keys) {
       if (!/character\.txt$/i.test(path)) continue;
-      const root = path.replace(/character\.txt$/i, '').replace(/\/$/, '');
-      roots.push(root);
+      roots.push(path.replace(/character\.txt$/i, '').replace(/\/$/, ''));
     }
-    // 如果没有 character.txt，但只有一个 oto.ini，也当声库处理
+    // 没有 character.txt：把含 oto.ini 的目录当作声库（优先选有 wav 的目录）
     if (!roots.length) {
       const otoDirs = new Set();
-      for (const path of files.keys()) if (/oto\.ini$/i.test(path)) otoDirs.add(path.replace(/oto\.ini$/i, '').replace(/\/$/, ''));
-      if (otoDirs.size === 1) roots.push([...otoDirs][0]);
+      for (const path of keys) {
+        if (/oto\.ini$/i.test(path)) otoDirs.add(path.replace(/oto\.ini$/i, '').replace(/\/$/, ''));
+      }
+      const dirs = [...otoDirs];
+      if (dirs.length === 1) roots = dirs;
+      else if (dirs.length > 1) {
+        const withWav = dirs.filter(d => keys.some(p => p.indexOf(d ? d + '/' : '') === 0 && /\.wav$/i.test(p)));
+        roots = withWav.length ? withWav : dirs;
+      }
     }
+    // 去重、去掉被上层目录覆盖的子目录
+    roots = [...new Set(roots.map(r => r.replace(/\/+$/, '')))];
+    roots = roots.filter(r => !roots.some(o => o !== r && o.length < r.length && (r + '/').indexOf(o ? o + '/' : '') === 0));
     return roots;
   }
 
@@ -211,11 +254,11 @@
   async function importFiles(filesMap, opts = {}) {
     const textEnc = opts.textEncoding || 'utf-8';
     const roots = findBanks(filesMap);
-    if (!roots.length) throw new Error('没有找到声库：缺少 character.txt 或 oto.ini');
+    if (!roots.length) throw new Error('没有找到声库：压缩包里没有 character.txt 或 oto.ini（共读取到 ' + filesMap.size + ' 个文件）');
     const imported = [];
     for (const root of roots) {
       const rel = p => root ? p.slice(root.length) : p;
-      const own = [...filesMap.keys()].filter(p => p.startsWith(root));
+      const own = [...filesMap.keys()].filter(p => p.startsWith(root) && !isJunkPath(p));
       const findFile = re => {
         const hit = own.find(p2 => re.test(p2.toLowerCase()));
         return hit ? filesMap.get(hit) : null;

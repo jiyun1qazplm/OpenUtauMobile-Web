@@ -1994,20 +1994,52 @@ safe-buffer/index.js:
   }
   K.listZipEntries = listZipEntries;
 
+  /* 过滤压缩包里的系统垃圾条目（macOS 资源叉、__MACOSX、Windows 缩略图等） */
+  function isJunkPath(path) {
+    const p = String(path || '').replace(/\\/g, '/');
+    if (!p) return true;
+    const segs = p.split('/');
+    const base = segs[segs.length - 1];
+    if (segs.indexOf('__MACOSX') >= 0) return true;
+    if (base === '.DS_Store' || base === 'Thumbs.db' || base === 'desktop.ini') return true;
+    if (base.startsWith('._')) return true;
+    return false;
+  }
+  K.isJunkPath = isJunkPath;
+
+  async function unzipAll(bytes, archiveEnc) {
+    const out = new Map();
+    const rd = await openZip(bytes, archiveEnc);
+    const entries = await rd.getEntries();
+    for (const ent of entries) {
+      if (ent.directory) continue;
+      const data = await ent.getData(new g.zipjs.Uint8ArrayWriter());
+      out.set(ent.filename.replace(/\\/g, '/'), new Blob([data]));
+    }
+    await rd.close();
+    return out;
+  }
+
+  /* 解压；如果包里没有声库文件而只是套了一个 zip（网盘/下载站重新打包很常见），自动再解一层 */
+  async function collectZipDeep(bytes, archiveEnc, depth) {
+    const top = await unzipAll(bytes, archiveEnc);
+    const hasBank = [...top.keys()].some(p => !isJunkPath(p) && /(character\.txt|oto\.ini)$/i.test(p));
+    const inner = [...top.entries()].filter(([p]) => !isJunkPath(p) && /\.zip$/i.test(p));
+    if (!hasBank && inner.length === 1 && depth < 2) {
+      try {
+        const sub = await collectZipDeep(new Uint8Array(await inner[0][1].arrayBuffer()), null, depth + 1);
+        if (sub.size) return sub;
+      } catch (e) { }
+    }
+    return top;
+  }
+
   /* 展开成 Map<path, Blob>（zip 或文件夹） */
   async function collectFiles(input, archiveEnc) {
     const out = new Map();
     if (input instanceof File && /\.zip$/i.test(input.name)) {
       const bytes = new Uint8Array(await input.arrayBuffer());
-      const rd = await openZip(bytes, archiveEnc);
-      const entries = await rd.getEntries();
-      for (const ent of entries) {
-        if (ent.directory) continue;
-        const data = await ent.getData(new g.zipjs.Uint8ArrayWriter());
-        out.set(ent.filename.replace(/\\/g, '/'), new Blob([data]));
-      }
-      await rd.close();
-      return out;
+      return collectZipDeep(bytes, archiveEnc, 0);
     }
     const files = input.files ? Array.from(input.files) : Array.from(input);
     for (const f of files) {
@@ -2047,20 +2079,31 @@ safe-buffer/index.js:
   }
   K.readText = readText;
 
-  /* 在文件集合里找到所有声库根目录（含 character.txt） */
+  /* 在文件集合里找到所有声库根目录（含 character.txt）；
+     有些声库包没有 character.txt，则按 oto.ini 所在目录识别 */
   function findBanks(files) {
-    const roots = [];
-    for (const path of files.keys()) {
+    const keys = [...files.keys()].map(p => String(p).replace(/\\/g, '/')).filter(p => !isJunkPath(p));
+    let roots = [];
+    for (const path of keys) {
       if (!/character\.txt$/i.test(path)) continue;
-      const root = path.replace(/character\.txt$/i, '').replace(/\/$/, '');
-      roots.push(root);
+      roots.push(path.replace(/character\.txt$/i, '').replace(/\/$/, ''));
     }
-    // 如果没有 character.txt，但只有一个 oto.ini，也当声库处理
+    // 没有 character.txt：把含 oto.ini 的目录当作声库（优先选有 wav 的目录）
     if (!roots.length) {
       const otoDirs = new Set();
-      for (const path of files.keys()) if (/oto\.ini$/i.test(path)) otoDirs.add(path.replace(/oto\.ini$/i, '').replace(/\/$/, ''));
-      if (otoDirs.size === 1) roots.push([...otoDirs][0]);
+      for (const path of keys) {
+        if (/oto\.ini$/i.test(path)) otoDirs.add(path.replace(/oto\.ini$/i, '').replace(/\/$/, ''));
+      }
+      const dirs = [...otoDirs];
+      if (dirs.length === 1) roots = dirs;
+      else if (dirs.length > 1) {
+        const withWav = dirs.filter(d => keys.some(p => p.indexOf(d ? d + '/' : '') === 0 && /\.wav$/i.test(p)));
+        roots = withWav.length ? withWav : dirs;
+      }
     }
+    // 去重、去掉被上层目录覆盖的子目录
+    roots = [...new Set(roots.map(r => r.replace(/\/+$/, '')))];
+    roots = roots.filter(r => !roots.some(o => o !== r && o.length < r.length && (r + '/').indexOf(o ? o + '/' : '') === 0));
     return roots;
   }
 
@@ -2115,11 +2158,11 @@ safe-buffer/index.js:
   async function importFiles(filesMap, opts = {}) {
     const textEnc = opts.textEncoding || 'utf-8';
     const roots = findBanks(filesMap);
-    if (!roots.length) throw new Error('没有找到声库：缺少 character.txt 或 oto.ini');
+    if (!roots.length) throw new Error('没有找到声库：压缩包里没有 character.txt 或 oto.ini（共读取到 ' + filesMap.size + ' 个文件）');
     const imported = [];
     for (const root of roots) {
       const rel = p => root ? p.slice(root.length) : p;
-      const own = [...filesMap.keys()].filter(p => p.startsWith(root));
+      const own = [...filesMap.keys()].filter(p => p.startsWith(root) && !isJunkPath(p));
       const findFile = re => {
         const hit = own.find(p2 => re.test(p2.toLowerCase()));
         return hit ? filesMap.get(hit) : null;
@@ -5196,7 +5239,15 @@ function bindSingerImport() {
     });
     setTimeout(() => {
       $('#fileSingerZip').onchange = e => { const f = e.target.files[0]; if (f) { $$('.popup-backdrop').forEach(b => b.remove()); openSingerWizard(f); } };
-      $('#fileSingerDir').onchange = e => { if (e.target.files.length) { $$('.popup-backdrop').forEach(b => b.remove()); installSingerFiles(e.target, null, 'utf-8'); } };
+      $('#fileSingerDir').onchange = e => {
+        if (!e.target.files.length) return;
+        $$('.popup-backdrop').forEach(b => b.remove());
+        if (e.target.files.length === 1 && !e.target.files[0].webkitRelativePath) {
+          openPopup({ title: '无法读取文件夹', body: `<div class="popup-empty">当前浏览器不支持“从文件夹安装”，只拿到了 1 个文件。请把声库打包成 <b>.zip</b> 后用“从 zip 安装”。</div>`, buttons: [{ text: '好的' }] });
+          return;
+        }
+        installSingerFiles(e.target, null, 'utf-8');
+      };
     }, 50);
   };
 }
@@ -5230,7 +5281,7 @@ function openSingerWizard(file) {
     $('#sample1', pop).textContent = '正在读取…';
     try {
       const r = await K.previewZip(file, archiveEnc, textEnc);
-      $('#sample1', pop).textContent = r.names.join('\n');
+      $('#sample1', pop).textContent = r.names.length ? r.names.join('\n') : '（压缩包是空的，或不是有效的 zip 文件）';
       $('#sample2', pop).textContent = r.texts.length ? r.texts.join('\n') : '（压缩包里没有 character.txt / oto.ini）';
     } catch (e) { $('#sample1', pop).textContent = '读取失败：' + e.message; $('#sample2', pop).textContent = ''; }
   };
@@ -5268,8 +5319,9 @@ async function copyImportDiagnostics(list) {
 }
 async function installSingerFiles(input, archiveEnc, textEnc) {
   showBusy('正在解包声库', 0.1);
+  let map = null;
   try {
-    const map = await K.collectFiles(input, archiveEnc);
+    map = await K.collectFiles(input, archiveEnc);
     showBusy('正在读取 oto.ini', 0.5);
     const list = await K.importVoicebank(map, { textEncoding: textEnc });
     hideBusy();
@@ -5287,7 +5339,15 @@ async function installSingerFiles(input, archiveEnc, textEnc) {
     }
   } catch (e) {
     hideBusy();
-    openPopup({ title: '安装失败', body: `<div class="popup-empty">${esc(e.message)}</div>`, buttons: [{ text: '关闭' }] });
+    const names = map ? [...map.keys()].filter(p => !(K.isJunkPath && K.isJunkPath(p))) : [];
+    const sample = names.slice(0, 12).map(n => '· ' + n).join('\n');
+    const isDirInput = !(input instanceof File);
+    let detail = '';
+    if (map) {
+      detail = `<div class="popup-empty" style="margin-top:10px;font-size:12px;line-height:1.7;text-align:left;max-height:34vh;overflow:auto">共读取到 ${names.length} 个文件${names.length ? '，例如：<br><code style="white-space:pre-wrap;word-break:break-all">' + esc(sample) + (names.length > 12 ? '\n…' : '') + '</code>' : ''}</div>`;
+      if (isDirInput) detail += `<div class="popup-empty" style="margin-top:8px;font-size:12px">手机浏览器可能不支持直接选择文件夹，请把声库压缩成 <b>.zip</b> 后再用“从 zip 安装”。</div>`;
+    }
+    openPopup({ title: '安装失败', body: `<div class="popup-empty">${esc(e.message)}</div>${detail}`, buttons: [{ text: '关闭' }] });
   }
 }
 
