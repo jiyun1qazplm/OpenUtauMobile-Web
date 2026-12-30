@@ -22,8 +22,12 @@
     let s = (lyric || '').trim();
     if (!s) return null;
     if (s === '-') return { rest: true, kana: '' };
-    // 拼音/英文暂不支持，原样返回（渲染时会标错）
-    if (/^[A-Za-z]+$/.test(s)) return { latin: s.toLowerCase() };
+    // 罗马字歌词：能整体解析成假名就按假名走（ka → か），否则当拉丁词处理
+    if (/^[A-Za-z]+$/.test(s)) {
+      const rk = romajiToKana(s);
+      if (rk) return { kana: rk };
+      return { latin: s.toLowerCase() };
+    }
     if (/^[0-9]$/.test(s)) s = NUMBER_KANA[s];
     s = hiraToKana(s);
     // 长音标记：ー 在日语中变成前一元音
@@ -63,6 +67,87 @@
     ち: 'ちゃちゅちょ', ぢ: 'ぢゃぢゅぢょ', に: 'にゃにゅにょ', ひ: 'ひゃひゅひょ',
     び: 'びゃびゅびょ', ぴ: 'ぴゃぴゅぴょ', み: 'みゃみゅみょ', り: 'りゃりゅりょ'
   };
+
+  /* ---------------- 罗马字 ⇄ 假名（支持用罗马字打歌词） ---------------- */
+  // 假名 → 罗马字（单音节）
+  const KANA_ROMAJI = {
+    あ: 'a', い: 'i', う: 'u', え: 'e', お: 'o', ん: 'n',
+    か: 'ka', き: 'ki', く: 'ku', け: 'ke', こ: 'ko', が: 'ga', ぎ: 'gi', ぐ: 'gu', げ: 'ge', ご: 'go',
+    さ: 'sa', し: 'shi', す: 'su', せ: 'se', そ: 'so', ざ: 'za', じ: 'ji', ず: 'zu', ぜ: 'ze', ぞ: 'zo',
+    た: 'ta', ち: 'chi', つ: 'tsu', て: 'te', と: 'to', だ: 'da', ぢ: 'ji', づ: 'zu', で: 'de', ど: 'do',
+    な: 'na', に: 'ni', ぬ: 'nu', ね: 'ne', の: 'no',
+    は: 'ha', ひ: 'hi', ふ: 'fu', へ: 'he', ほ: 'ho', ば: 'ba', び: 'bi', ぶ: 'bu', べ: 'be', ぼ: 'bo',
+    ぱ: 'pa', ぴ: 'pi', ぷ: 'pu', ぺ: 'pe', ぽ: 'po',
+    ま: 'ma', み: 'mi', む: 'mu', め: 'me', も: 'mo',
+    や: 'ya', ゆ: 'yu', よ: 'yo', ら: 'ra', り: 'ri', る: 'ru', れ: 're', ろ: 'ro',
+    わ: 'wa', を: 'o', ゔ: 'vu', ゐ: 'wi', ゑ: 'we',
+    ぁ: 'a', ぃ: 'i', ぅ: 'u', ぇ: 'e', ぉ: 'o',
+    ゃ: 'ya', ゅ: 'yu', ょ: 'yo', ゎ: 'wa'
+  };
+  // 拗音 → 罗马字
+  const YOON_ROMAJI = {
+    きゃ: 'kya', きゅ: 'kyu', きょ: 'kyo', ぎゃ: 'gya', ぎゅ: 'gyu', ぎょ: 'gyo',
+    しゃ: 'sha', しゅ: 'shu', しょ: 'sho', じゃ: 'ja', じゅ: 'ju', じょ: 'jo',
+    ちゃ: 'cha', ちゅ: 'chu', ちょ: 'cho', ぢゃ: 'dya', ぢゅ: 'dyu', ぢょ: 'dyo',
+    にゃ: 'nya', にゅ: 'nyu', にょ: 'nyo', ひゃ: 'hya', ひゅ: 'hyu', ひょ: 'hyo',
+    びゃ: 'bya', びゅ: 'byu', びょ: 'byo', ぴゃ: 'pya', ぴゅ: 'pyu', ぴょ: 'pyo',
+    みゃ: 'mya', みゅ: 'myu', みょ: 'myo', りゃ: 'rya', りゅ: 'ryu', りょ: 'ryo'
+  };
+  // 罗马字 → 假名（含常见别名拼写）
+  const ROMAJI_TO_KANA = {};
+  (function () {
+    const add = (rom, kana) => { if (!ROMAJI_TO_KANA[rom]) ROMAJI_TO_KANA[rom] = kana; };
+    Object.keys(KANA_ROMAJI).forEach(k => add(KANA_ROMAJI[k], k));
+    Object.keys(YOON_ROMAJI).forEach(k => add(YOON_ROMAJI[k], k));
+    // 常见别名拼写
+    [['si', 'し'], ['shi', 'し'], ['ti', 'ち'], ['chi', 'ち'], ['tu', 'つ'], ['tsu', 'つ'],
+     ['hu', 'ふ'], ['fu', 'ふ'], ['zi', 'じ'], ['ji', 'じ'], ['di', 'ぢ'], ['du', 'づ'],
+     ['zi', 'じ'], ['sya', 'しゃ'], ['syu', 'しゅ'], ['syo', 'しょ'],
+     ['zya', 'じゃ'], ['zyu', 'じゅ'], ['zyo', 'じょ'], ['tya', 'ちゃ'], ['tyu', 'ちゅ'], ['tyo', 'ちょ'],
+     ['dya', 'ぢゃ'], ['dyu', 'ぢゅ'], ['dyo', 'ぢょ'], ['jya', 'じゃ'], ['jyu', 'じゅ'], ['jyo', 'じょ'],
+     ['fa', 'ふぁ'], ['fi', 'ふぃ'], ['fe', 'ふぇ'], ['fo', 'ふぉ'], ['she', 'しぇ'], ['je', 'じぇ'], ['che', 'ちぇ'],
+     ['wi', 'うぃ'], ['we', 'うぇ'], ['wo', 'うぉ'], ['va', 'ゔぁ'], ['vi', 'ゔぃ'], ['vu', 'ゔ'], ['ve', 'ゔぇ'], ['vo', 'ゔぉ']
+    ].forEach(([r, k]) => add(r, k));
+  })();
+  const ROMAJI_KEYS = Object.keys(ROMAJI_TO_KANA).sort((a, b) => b.length - a.length);
+
+  /** 罗马字 → 假名；整串无法解析时返回 null */
+  function romajiToKana(text) {
+    const s = String(text || '').toLowerCase();
+    if (!s || !/^[a-z\-']+$/.test(s)) return null;
+    const out = [];
+    let i = 0;
+    while (i < s.length) {
+      const rest = s.slice(i);
+      // 促音：双写辅音（nn 视作 ん）
+      if (rest.length > 1 && rest[0] === rest[1] && /[bcdfghjklmpqrstvwxyz]/.test(rest[0]) && rest[0] !== 'n') {
+        out.push('っ'); i += 1; continue;
+      }
+      // 拨音：n 后接非元音且不是 y（nya 等由后面的音拍匹配）
+      if (rest[0] === 'n' && !/^(?:n|ny)/.test(rest) && !/^n[aiueo]/.test(rest)) {
+        out.push('ん'); i += 1; continue;
+      }
+      if (rest.startsWith('nn')) { out.push('ん'); i += 2; continue; }
+      let hit = null;
+      for (const k of ROMAJI_KEYS) {
+        if (rest.startsWith(k)) { hit = k; break; }
+      }
+      if (!hit) return null;
+      out.push(ROMAJI_TO_KANA[hit]);
+      i += hit.length;
+    }
+    return out.join('');
+  }
+  K.romajiToKana = romajiToKana;
+
+  /** 假名 → 罗马字（拗音、单音节）；不支持返回 null */
+  function kanaToRomaji(kana) {
+    if (KANA_ROMAJI[kana]) return KANA_ROMAJI[kana];
+    if (YOON_ROMAJI[kana]) return YOON_ROMAJI[kana];
+    return null;
+  }
+  K.kanaToRomaji = kanaToRomaji;
+
 
   /* ---------------- oto.ini 解析（与内核一致） ---------------- */
   function parseOto(text) {
@@ -199,12 +284,37 @@
       if (pendingSokuon) plan.push({ kind: 'sokuon' });
       const wantVCV = (firstInNote && prevSyl) || (!firstInNote);
       const prevV = firstInNote ? prevVowel : (prevVowel || 'a');
-      const vcv2 = (prevV || 'a') + u.syl;
-      if (wantVCV && hasSym(vcv2)) plan.push({ kind: 'vcv', sym: vcv2 });
-      else if (u.syl.length > 1 && hasSym(u.syl)) plan.push({ kind: 'cv', sym: u.syl });
-      else if (u.type === 'n') plan.push({ kind: 'cv', sym: hasSym('n') ? 'n' : u.syl });
-      else if (u.syl.length > 1) { plan.push({ kind: 'cons', sym: u.syl[0] }); plan.push({ kind: 'vowel', sym: v }); }
-      else plan.push({ kind: 'vowel', sym: v });
+      const pv = prevV || 'a';
+      const romaji = kanaToRomaji(u.syl);
+      let placed = false;
+      if (wantVCV) {
+        // VCV：优先带空格的 "a か"，兼容无空格写法
+        for (const a of [pv + ' ' + u.syl, pv + u.syl]) {
+          if (hasSym(a)) { plan.push({ kind: 'vcv', sym: a }); placed = true; break; }
+        }
+      } else if (firstInNote) {
+        // 分片第一个音：银行有 "- か" 时用 VCV 头
+        for (const a of ['- ' + u.syl, '-' + u.syl]) {
+          if (hasSym(a)) { plan.push({ kind: 'vcv', sym: a }); placed = true; break; }
+        }
+      }
+      if (!placed) {
+        if (u.type === 'n' && (hasSym('ん') || hasSym('n'))) {
+          plan.push({ kind: 'cv', sym: hasSym('ん') ? 'ん' : 'n' });
+        } else if (hasSym(u.syl)) {
+          plan.push({ kind: 'cv', sym: u.syl });
+        } else if (romaji && hasSym(romaji)) {
+          // 只有罗马字别名的声库（ka / sha 等）
+          plan.push({ kind: 'cv', sym: romaji });
+        } else if (u.syl.length > 1) {
+          plan.push({ kind: 'cons', sym: u.syl[0] });
+          plan.push({ kind: 'vowel', sym: v });
+        } else if (hasSym(v)) {
+          plan.push({ kind: 'vowel', sym: v });
+        } else {
+          plan.push({ kind: 'cv', sym: u.syl, missing: true });
+        }
+      }
       const K0 = plan.length;
       let slot = 0, acc = 0;
       const weights = plan.map(p => p.kind === 'vowel' || p.kind === 'cv' ? 2 : 1);

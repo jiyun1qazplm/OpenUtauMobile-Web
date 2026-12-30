@@ -10,7 +10,16 @@
 (function (g) {
   'use strict';
   const K = g.OU || (g.OU = {});
-  const SR = 44100;
+  // 浏览器实际音频采样率（iOS/Safari 常见 48000）。全部渲染与播放用同一采样率，避免手机与电脑不一致
+  let SR = 44100;
+  try {
+    const C = g.AudioContext || g.webkitAudioContext;
+    if (C) {
+      const tmp = new C();
+      if (tmp.sampleRate) SR = tmp.sampleRate;
+      tmp.close && tmp.close();
+    }
+  } catch (e) { }
   K.SR = SR;
   const PREROLL = 0.06;      // 渲染前留 60ms 上下文（引擎内部时间）
   const XFADE_IN = 0.025, XFADE_OUT = 0.03;
@@ -135,8 +144,10 @@
       // 循环：从采样 35% 处折返到"开头 25ms 之后"的稳定段
       const srcLenMs = sample.length / srcRate * 1000;
       const usableLen = Math.max(60, srcLenMs - offsetMs - blankMs);
-      const stableStartMs = offsetMs + Math.min(Math.max(25, preMs * 0.5), usableLen * 0.25);
-      const loopSpan = Math.max(30, usableLen * 0.55);
+      // 循环段必须在采样可用范围内：从预叠加后稳定段开始，到可用末尾之前结束
+      const availEndMs = Math.max(20, sample.length / srcRate * 1000 - blankMs);
+      const stableStartMs = Math.min(availEndMs - 20, offsetMs + Math.max(20, preMs * 0.5));
+      const loopSpan = Math.max(30, availEndMs - stableStartMs - 10);
       voices.push({
         oto, sample, srcRate, srcFreq, offsetMs, blankMs, usableMs, phStartTick, phEndTick,
         outStart, outLen, fadeIn, fadeOut, gain, stretch, pitchAt,
@@ -227,13 +238,26 @@
           const ratio = (f0 / v.srcFreq) * (v.srcRate / sr) * v.stretch;
           srcSec += ratio / sr;
           let sPos = srcSec - srcShift;
-          if (sPos > loopB && loopB > loopA) {
-            const wrap = Math.floor((sPos - loopA) / (loopB - loopA));
-            sPos -= wrap * (loopB - loopA);
-            srcShift += wrap * (loopB - loopA);
+          // 折返点不能超过采样可用末尾，否则长音会“跑到空白区”变静音
+          const hardEnd = Math.max(0, (v.sample.length - 2) / v.srcRate - 0.004);
+          const bEnd = Math.min(loopB, hardEnd);
+          let endA = loopA;
+          if (bEnd > endA + 0.008) {
+            if (sPos > bEnd) {
+              const span = bEnd - endA;
+              const wrap = Math.floor((sPos - endA) / span);
+              sPos -= wrap * span;
+              srcShift += wrap * span;
+            }
+          } else if (loopA > 0) {
+            // 没有可用循环段：越过末尾后从循环起点重新开始
+            if (sPos > hardEnd) { const d = sPos - loopA; sPos = loopA + (d % Math.max(0.01, hardEnd - loopA)); srcShift = srcSec - sPos; }
+          } else {
+            // 起点就是采样开头：整体平移到可用范围内循环
+            if (sPos > hardEnd) sPos = sPos % Math.max(0.02, hardEnd);
           }
           const sp = sPos * v.srcRate;
-          const i0 = Math.floor(sp);
+          let i0 = Math.floor(sp);
           if (i0 < 0 || i0 >= v.sample.length - 1) continue;
           const fr = sp - i0;
           let val = v.sample[i0] * (1 - fr) + v.sample[i0 + 1] * fr;

@@ -453,3 +453,22 @@ button:active { filter: brightness(.88); }
   .mode-btn { width: 24px; }
   .title-text { font-size: 12.5px; }
 }
+
+/* ---------------- 歌手安装向导（编码选择） ---------------- */
+.wizard-prompt { font-size: 12.5px; line-height: 1.6; margin-bottom: 8px; color: var(--text); }
+.wizard-split { display: grid; grid-template-columns: 2fr 3fr; gap: 6px; height: 46vh; min-height: 240px; }
+.enc-list { overflow: auto; background: rgba(128,128,128,.22); border-radius: 12px; padding: 4px; }
+.enc-list button {
+  display: block; width: 100%; text-align: left; padding: 10px 10px; border-radius: 8px;
+  font-size: 12.5px; color: var(--text);
+}
+.enc-list button.active { background: var(--primary); color: var(--icon-primary); }
+.wiz-sample {
+  margin: 0; overflow: auto; background: rgba(128,128,128,.22); border-radius: 12px; padding: 8px 10px;
+  font: 11.5px/1.45 ui-monospace, "Noto Sans Mono", monospace; white-space: pre-wrap; word-break: break-all;
+  color: var(--text);
+}
+.wizard-summary { font-size: 13.5px; line-height: 2; }
+.enc-row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.enc-row button { padding: 6px 9px; border-radius: 8px; font-size: 11.5px; background: rgba(128,128,128,.22); color: var(--text); }
+.enc-row button.active { background: var(--primary); color: var(--icon-primary); }

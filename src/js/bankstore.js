@@ -37,15 +37,72 @@
   }
   K.idb = { get: (s, k) => tx(s, 'readonly', st => st.get(k)), set: (s, k, v) => tx(s, 'readwrite', st => st.put(v, k)), del: (s, k) => tx(s, 'readwrite', st => st.delete(k)) };
 
-  /* 把 zip 或文件夹展开成 { path: {blob} } */
-  async function collectFiles(input) {
+  /* ================= 编码 ================= */
+  // 与 App 的 InstallSingerViewModel.Encodings 一致（顺序、名称都相同）
+  const ENCODINGS = [
+    { label: 'Shift-JIS (日本語)', id: 'shift_jis' },
+    { label: 'Unicode (UTF-8)', id: 'utf-8' },
+    { label: '简体中文 (GB2312)', id: 'gbk' },
+    { label: '繁體中文 (Big5)', id: 'big5' },
+    { label: '한국어 (KS C 5601)', id: 'euc-kr' },
+    { label: 'Western European (Windows)', id: 'windows-1252' },
+    { label: 'Western European (Mac)', id: 'macintosh' }
+  ];
+  K.ENCODINGS = ENCODINGS;
+  const decoderCache = new Map();
+  function decodeBytes(bytes, enc) {
+    const id = (enc || 'utf-8').toLowerCase();
+    if (id === 'utf-8' || id === 'utf8') return new TextDecoder('utf-8').decode(bytes);
+    if (!decoderCache.has(id)) {
+      let d = null;
+      if (id !== 'macintosh' && id !== 'mac' && g.iconvLite) d = (b) => g.iconvLite.decode(b, id);
+      else d = (() => { try { const td = new TextDecoder(id); return (b) => td.decode(b); } catch (e) { return (b) => new TextDecoder('utf-8').decode(b); } })();
+      decoderCache.set(id, d);
+    }
+    const txt = decoderCache.get(id)(bytes);
+    return txt.replace(/^\uFEFF/, '').normalize('NFC');
+  }
+  K.decodeBytes = decodeBytes;
+
+  /* 打开 zip（可指定文件名编码与文本编码） */
+  async function openZip(bytes, archiveEnc) {
+    const zip = g.zipjs;
+    if (!zip) throw new Error('ZIP 库未加载');
+    const options = {};
+    if (archiveEnc) {
+      options.filenameEncoding = archiveEnc;
+      options.decode = (value, encoding) => {
+        if (encoding === 'utf-8' || encoding === 'utf8') return new TextDecoder('utf-8').decode(value);
+        return decodeBytes(value, archiveEnc);
+      };
+    }
+    return new zip.ZipReader(new zip.Uint8ArrayReader(bytes), options);
+  }
+  K.openZip = openZip;
+
+  /* 列出 zip 条目（带条目名） */
+  async function listZipEntries(file, archiveEnc) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const rd = await openZip(bytes, archiveEnc);
+    const entries = await rd.getEntries();
+    await rd.close();
+    return entries.map(e => ({ name: e.filename, dir: e.directory, size: e.uncompressedSize }));
+  }
+  K.listZipEntries = listZipEntries;
+
+  /* 展开成 Map<path, Blob>（zip 或文件夹） */
+  async function collectFiles(input, archiveEnc) {
     const out = new Map();
     if (input instanceof File && /\.zip$/i.test(input.name)) {
-      const buf = new Uint8Array(await input.arrayBuffer());
-      const entries = g.fflate.unzipSync(buf, { filter: f => f.size > 0 });
-      for (const [path, data] of Object.entries(entries)) {
-        out.set(path.replace(/\\/g, '/'), new Blob([data]));
+      const bytes = new Uint8Array(await input.arrayBuffer());
+      const rd = await openZip(bytes, archiveEnc);
+      const entries = await rd.getEntries();
+      for (const ent of entries) {
+        if (ent.directory) continue;
+        const data = await ent.getData(new g.zipjs.Uint8ArrayWriter());
+        out.set(ent.filename.replace(/\\/g, '/'), new Blob([data]));
       }
+      await rd.close();
       return out;
     }
     const files = input.files ? Array.from(input.files) : Array.from(input);
@@ -56,6 +113,35 @@
     return out;
   }
   K.collectFiles = collectFiles;
+
+  /* 读取一批文本样本（用于编码预览，与 App 一致：前 50 个条目名、最多 5 个 character.txt/oto.ini，各 64 行） */
+  async function previewZip(file, archiveEnc, textEnc) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const rd = await openZip(bytes, archiveEnc);
+    const entries = await rd.getEntries();
+    const names = entries.slice(0, 50).map(e => e.filename);
+    const texts = [];
+    let count = 0;
+    for (const ent of entries) {
+      if (count >= 5) { texts.push('...（已显示前 5 个文本文件）'); break; }
+      if (!/character\.txt$|oto\.ini$/i.test(ent.filename)) continue;
+      const data = await ent.getData(new g.zipjs.Uint8ArrayWriter());
+      texts.push('------ ' + ent.filename + ' ------');
+      const lines = decodeBytes(data, textEnc).split(/\r?\n/).filter(l => l.trim() !== '');
+      texts.push(...lines.slice(0, 64));
+      if (lines.length > 64) texts.push('...');
+      count++;
+    }
+    await rd.close();
+    return { names, texts };
+  }
+  K.previewZip = previewZip;
+
+  /* 读取单个文本文件（按文本编码） */
+  async function readText(blob, textEnc) {
+    return decodeBytes(new Uint8Array(await blob.arrayBuffer()), textEnc);
+  }
+  K.readText = readText;
 
   /* 在文件集合里找到所有声库根目录（含 character.txt） */
   function findBanks(files) {
@@ -74,23 +160,35 @@
     return roots;
   }
 
-  function textOf(blob) {
-    return blob.arrayBuffer().then(b => {
-      try { return new TextDecoder('utf-8', { fatal: false }).decode(b).replace(/^\uFEFF/, ''); }
-      catch { return ''; }
-    });
+  function textOf(blob, enc) {
+    return blob.arrayBuffer().then(b => decodeBytes(new Uint8Array(b), enc || 'utf-8'));
   }
 
   /* 解析 character.txt（与内核 ParseCharacterTxt 一致的分隔符） */
+  /* 按字符切分（不是按正则捕获组，避免新旧引擎对捕获组行为差异导致字符丢失） */
+  function splitPair(line) {
+    for (const sep of ['=', ':', '：']) {
+      const i = line.indexOf(sep);
+      if (i > 0) return [line.slice(0, i), line.slice(i + 1)];
+    }
+    return null;
+  }
   function parseCharacterTxt(text) {
     const info = {};
     const other = [];
-    for (const line of text.split(/\r?\n/)) {
+    const raw = Array.from(text);                 // 按码位切分，保护孤立代理
+    const lines = [];
+    let cur = [];
+    for (const ch of raw) {
+      if (ch === '\r') continue;
+      if (ch === '\n') { lines.push(cur.join('')); cur = []; continue; }
+      cur.push(ch);
+    }
+    lines.push(cur.join(''));
+    for (const line of lines) {
       const s = line.trim();
-      let pair = s.split(/=(.+)/);
-      if (pair.length < 2) pair = s.split(/:(.+)/);
-      if (pair.length < 2) pair = s.split(/：(.+)/);
-      if (pair.length >= 2) {
+      const pair = splitPair(s);
+      if (pair) {
         const k = pair[0].trim().toLowerCase(), v = pair[1].trim();
         if (k === 'name') info.name = v;
         else if (k === '名前' && !info.name) info.name = v;
@@ -110,16 +208,21 @@
   /**
    * 导入一批文件，返回导入的歌手列表
    */
-  async function importFiles(filesMap) {
+  async function importFiles(filesMap, opts = {}) {
+    const textEnc = opts.textEncoding || 'utf-8';
     const roots = findBanks(filesMap);
     if (!roots.length) throw new Error('没有找到声库：缺少 character.txt 或 oto.ini');
     const imported = [];
     for (const root of roots) {
       const rel = p => root ? p.slice(root.length) : p;
       const own = [...filesMap.keys()].filter(p => p.startsWith(root));
-      const charTxt = filesMap.get(root + 'character.txt') || filesMap.get((root ? root + '/' : '') + 'character.txt');
+      const findFile = re => {
+        const hit = own.find(p2 => re.test(p2.toLowerCase()));
+        return hit ? filesMap.get(hit) : null;
+      };
+      const charTxt = findFile(/character\.txt$/i);
       let info = {};
-      if (charTxt) info = parseCharacterTxt(await textOf(charTxt));
+      if (charTxt) info = parseCharacterTxt(await textOf(charTxt, textEnc));
       // 类型检测
       const has = name => own.some(p => p.toLowerCase().endsWith(name));
       let type = 'UTAU';
@@ -128,7 +231,8 @@
       else if (has('vogen.yaml') || has('vogen.json')) type = 'Vogen';
       if (has('character.yaml')) {
         try {
-          const y = g.jsyaml.load(await textOf(filesMap.get(own.find(p => p.toLowerCase().endsWith('character.yaml')))));
+          const yamlBlob = findFile(/character\.yaml$/i);
+          const y = g.jsyaml.load(await textOf(yamlBlob, 'utf-8'));
           if (y) {
             info.name = y.name || info.name;
             info.author = y.author || info.author;
@@ -140,15 +244,20 @@
           }
         } catch (e) { }
       }
-      const idBase = (root || 'voicebank').replace(/\/$/, '').split('/').pop() || 'voicebank';
-      const id = idBase.replace(/[^\w\-.]/g, '_') + '_' + Date.now().toString(36).slice(-4);
+      // 目录名可能包含非 ASCII（如日文），ID 里用音译替代：有名字用名字，否则用序号
+      const rawBase = (root || 'voicebank').replace(/\/$/, '').split('/').pop() || 'voicebank';
+      const asciiBase = rawBase.replace(/[^\w\-.]/g, '');
+      const idBase = asciiBase.replace(/^[_.]+|[_.]+$/g, '') || 'voicebank';
+      let hash = 0;
+      for (const ch of rawBase + String(filesMap.size)) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+      const id = idBase + '_' + hash.toString(36).slice(-4);
       const name = info.name || idBase;
       // oto
       const otoFiles = own.filter(p => /oto\.ini$/i.test(p));
       const otos = [];
       for (const of_ of otoFiles) {
         const dir = of_.replace(/oto\.ini$/i, '').replace(/\/$/, '');
-        const list = K.parseOto(await textOf(filesMap.get(of_)));
+        const list = K.parseOto(await textOf(filesMap.get(of_), textEnc));
         for (const o of list) {
           o.path = (dir ? dir + '/' : '') + o.wav;
           o.key = o.path.toLowerCase();
@@ -171,10 +280,11 @@
       const meta = {
         id, name, type, author: info.author || '', version: info.version || '', web: info.web || '',
         avatar, root, voice: info.voice || '', other: info.other || '', size: fileKeys.reduce((a, p) => a + (filesMap.get(p).size || 0), 0),
-        importedAt: Date.now(), hasOto: otos.length > 0, fileCount: fileKeys.length
+        importedAt: Date.now(), hasOto: otos.length > 0, fileCount: fileKeys.length, textEncoding: textEnc, totalFiles: filesMap.size,
+        charPreview: charTxt ? (await textOf(charTxt, textEnc)).slice(0, 160) : '', yamlName: info.yamlName || ''
       };
       if (otos.length) await K.idb.set('meta', id + ':otos', otos.map(o => ({ alias: o.alias, path: o.path, offset: o.offset, consonant: o.consonant, cutoff: o.cutoff, preutter: o.preutter, overlap: o.overlap })));
-      await K.idb.set('meta', id + ':views', { characterTxt: charTxt ? await textOf(charTxt) : '' });
+      await K.idb.set('meta', id + ':views', { characterTxt: charTxt ? await textOf(charTxt, textEnc) : '' });
       await K.idb.set('meta', id, meta);
       imported.push(meta);
     }
@@ -217,6 +327,65 @@
     });
   }
   K.removeSinger = removeSinger;
+
+  /* ---------------- 重新编码已安装的声库 ---------------- */
+  async function reencodePreview(id, textEnc) {
+    const meta = await getSinger(id);
+    const all = await idbKeys();
+    const own = all.filter(k => String(k).startsWith(id + ':')).map(k => String(k).slice(id.length + 1));
+    const charPath = own.find(p => /character\.txt$/i.test(p));
+    const otoPath = own.find(p => /oto\.ini$/i.test(p));
+    const out = [];
+    if (charPath) {
+      out.push('------ ' + charPath + ' ------');
+      out.push(...(await textOf(await K.idb.get('files', id + ':' + charPath), textEnc)).split(/\r?\n/).slice(0, 8));
+    }
+    if (otoPath) {
+      out.push('------ ' + otoPath + ' ------');
+      out.push(...(await textOf(await K.idb.get('files', id + ':' + otoPath), textEnc)).split(/\r?\n/).slice(0, 12));
+    }
+    if (!out.length) out.push('这个声库没有 character.txt / oto.ini');
+    return out.join('\n');
+  }
+  async function idbKeys() {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const t = db.transaction('files', 'readonly');
+      const q = t.objectStore('files').getAllKeys();
+      q.onsuccess = () => resolve(q.result || []);
+      q.onerror = () => reject(q.error);
+    });
+  }
+  async function reencodeSinger(id, textEnc) {
+    const meta = await getSinger(id);
+    if (!meta) throw new Error('找不到声库');
+    const all = await idbKeys();
+    const own = all.filter(k => String(k).startsWith(id + ':'));
+    const rel = k => String(k).slice(id.length + 1);
+    // 重新读取文本
+    let info = {};
+    const charKey = own.find(k => /character\.txt$/i.test(rel(k)));
+    if (charKey) info = parseCharacterTxt(await textOf(await K.idb.get('files', charKey), textEnc));
+    const otos = [];
+    for (const k of own) {
+      if (!/oto\.ini$/i.test(rel(k))) continue;
+      const dir = rel(k).replace(/oto\.ini$/i, '').replace(/\/$/, '');
+      const list = K.parseOto(await textOf(await K.idb.get('files', k), textEnc));
+      for (const o of list) { o.path = (dir ? dir + '/' : '') + o.wav; otos.push(o); }
+    }
+    meta.name = info.name || meta.name;
+    meta.author = info.author || meta.author;
+    meta.web = info.web || meta.web;
+    meta.version = info.version || meta.version;
+    meta.textEncoding = textEnc;
+    meta.hasOto = otos.length > 0;
+    await K.idb.set('meta', id + ':otos', otos.map(o => ({ alias: o.alias, path: o.path, offset: o.offset, consonant: o.consonant, cutoff: o.cutoff, preutter: o.preutter, overlap: o.overlap })));
+    await K.idb.set('meta', id, meta);
+    bankCache.delete(id);
+    return otos.length;
+  }
+  K.reencodePreview = reencodePreview;
+  K.reencodeSinger = reencodeSinger;
 
   /* 加载完整声库（含 oto 与采样缓存） */
   const bankCache = new Map();

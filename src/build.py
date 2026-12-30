@@ -1,133 +1,61 @@
 #!/usr/bin/env python3
-"""把 OpenUtau Mobile 的真实图标/Logo/应用图标内联进单文件网页。"""
+"""把图标/Logo/应用图标内联进单文件网页。
+
+模板占位：
+  /*@CSS@*/              ← src/style.css
+  /*@JS@*/               ← vendor 库 + js 模块 + app_new.js
+  <!--@SPRITE@-->        ← assets/sprite.svg
+  <!--@LOGOTYPE_LIGHT@--> / <!--@LOGOTYPE_DARK@--> ← assets/logotype_*.svg
+  <!--@APPICON@-->       ← assets/appicon.png (base64)
+
+说明：图标/Logo/应用图标资源最初来自上游 OpenUtau Mobile 仓库，提取后存放在
+src/assets/，构建不再依赖上层目录里的安卓源码。换图标时替换 assets 里的文件即可。
+"""
 import base64
-import io
 import os
-import re
-import sys
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-APP = os.path.join(ROOT, "OpenUtauMobile")
-ICONS = os.path.join(APP, "Resources", "Icons")
+HERE = os.path.dirname(os.path.abspath(__file__))
+ASSETS = os.path.join(HERE, "assets")
 
-ICON_NAMES = [
-    "add", "open", "microphone", "options", "back", "delete", "edit", "play",
-    "pause", "save", "undo", "redo", "settings", "anchor", "sine", "magnet",
-    "magnet-off", "rename", "note", "edit-off", "edit-pit", "forward-ios",
-    "phonemizer", "expand-more", "expand-less", "select", "copy", "paste",
-    "selectall", "extension", "folder", "file",
+# 拼接顺序：vendor 库 → 本地 js 模块 → 界面代码
+VENDOR = [
+    ("js-yaml/dist/js-yaml.min.js", "js-yaml/dist/js-yaml.min.js"),
+    ("fflate/umd/index.js", "fflate/umd/index.js"),
+    ("vendor/zipjs/zipjs.browser.js", "zipjs/zipjs.browser.js"),
+    ("vendor/iconv/iconv-lite.browser.js", "iconv/iconv-lite.browser.js"),
 ]
-
-FILE_BY_NAME = {
-    "add": "ic_sharp_add",
-    "open": "ic_sharp_folder_open",
-    "microphone": "mingcute_microphone_fill",
-    "options": "ion_options_sharp",
-    "back": "ic_sharp_arrow_back",
-    "delete": "ic_sharp_delete",
-    "edit": "ic_sharp_edit",
-    "play": "ic_sharp_play_arrow",
-    "pause": "ic_sharp_pause",
-    "save": "ic_sharp_save",
-    "undo": "ic_sharp_undo",
-    "redo": "ic_sharp_redo",
-    "settings": "ic_sharp_settings",
-    "anchor": "iconamoon_cursor_fill",
-    "sine": "ph_wave_sine",
-    "magnet": "tabler_magnet",
-    "magnet-off": "tabler_magnet_off",
-    "rename": "bxs_rename",
-    "note": "ic_sharp_music_note",
-    "edit-off": "edit_off",
-    "edit-pit": "edit_pit",
-    "forward-ios": "ic_sharp_arrow_forward_ios",
-    "phonemizer": "phonemizer",
-    "expand-more": "ic_sharp_expand_more",
-    "expand-less": "ic_sharp_expand_less",
-    "select": "icon_select",
-    "copy": "icon_copy",
-    "paste": "icon_paste",
-    "selectall": "icon_selectall",
-    "extension": "ic_sharp_extension",
-    "folder": "ic_sharp_folder",
-    "file": "ic_sharp_insert_drive_file",
-}
+MODULES = ["ustx.js", "phonemizer.js", "engine.js", "bankstore.js", "render.js", "data.js"]
 
 
-def read_icon(name, theme="light"):
-    fn = os.path.join(ICONS, theme, FILE_BY_NAME[name] + "_" + theme + ".svg")
-    with open(fn, "r", encoding="utf-8") as f:
-        svg = f.read()
-    vb = re.search(r'viewBox="([^"]+)"', svg)
-    inner = re.sub(r"^.*?<svg[^>]*>", "", svg, flags=re.S)
-    inner = re.sub(r"</svg>\s*$", "", inner, flags=re.S)
-    inner = inner.replace('fill="#000000"', 'fill="currentColor"')
-    inner = inner.replace('fill="#ffffff"', 'fill="currentColor"')
-    inner = inner.replace('fill="#e0e0e0"', 'fill="currentColor"')
-    inner = re.sub(r"<\?xml[^>]*\?>", "", inner)
-    return vb.group(1), inner.strip()
+def read_text(path):
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
 
 
-def build_sprite():
-    parts = []
-    for name in ICON_NAMES:
-        try:
-            vb, inner = read_icon(name)
-        except FileNotFoundError:
-            continue
-        parts.append(
-            f'<symbol id="ico-{name}" viewBox="{vb}">{inner}</symbol>'
-        )
-    return '<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">' + "".join(parts) + "</svg>"
-
-
-def build_logotype(theme):
-    fn = os.path.join(ICONS, theme, "logotype_" + theme + ".svg")
-    with open(fn, "r", encoding="utf-8") as f:
-        svg = f.read()
-    svg = re.sub(r"<\?xml[^>]*\?>", "", svg)
-    svg = svg.replace("fill: #000000;", "fill: currentColor;")
-    svg = svg.replace("fill: #ffffff;", "fill: currentColor;")
-    svg = re.sub(r'\sid="_图层_1"\s*data-name="图层 1"', "", svg)
-    svg = svg.replace("<defs>", "<defs>")
-    return svg.strip()
-
-
-def build_appicon(size=192):
-    from PIL import Image
-
-    fn = os.path.join(APP, "Resources", "AppIcon", "appicon.png")
-    im = Image.open(fn).convert("RGBA")
-    im = im.resize((size, size), Image.LANCZOS)
-    buf = io.BytesIO()
-    im.save(buf, format="PNG", optimize=True)
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+def build_appicon():
+    with open(os.path.join(ASSETS, "appicon.png"), "rb") as f:
+        return "data:image/png;base64," + base64.b64encode(f.read()).decode()
 
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    src = os.path.join(here, "template.html")
+    here = HERE
     out = os.path.abspath(os.path.join(here, "..", "index.html"))
-    with open(src, "r", encoding="utf-8") as f:
-        html = f.read()
-    with open(os.path.join(here, "style.css"), "r", encoding="utf-8") as f:
-        css = f.read()
+    html = read_text(os.path.join(here, "template.html"))
+    css = read_text(os.path.join(here, "style.css"))
     libs = os.environ.get("OU_LIBS", os.path.join(here, "vendor"))
     parts = []
-    for rel in ["js-yaml/dist/js-yaml.min.js", "fflate/umd/index.js"]:
-        with open(os.path.join(libs, rel), "r", encoding="utf-8") as f:
-            parts.append("/* ---- " + rel + " ---- */\n" + f.read())
-    for name in ["ustx.js", "phonemizer.js", "engine.js", "bankstore.js", "render.js", "data.js"]:
-        with open(os.path.join(here, "js", name), "r", encoding="utf-8") as f:
-            parts.append(f.read())
-    with open(os.path.join(here, "app_new.js"), "r", encoding="utf-8") as f:
-        parts.append(f.read())
+    for header, rel in VENDOR:
+        parts.append("/* ---- " + header + " ---- */\n" + read_text(os.path.join(libs, rel)))
+    for name in MODULES:
+        parts.append(read_text(os.path.join(here, "js", name)))
     js = "\n;\n".join(parts)
+    # 界面代码直接接在 data.js 之后（与原构建一致，不插入分隔符）
+    js += read_text(os.path.join(here, "app_new.js"))
     html = html.replace("/*@CSS@*/", css)
     html = html.replace("/*@JS@*/", js)
-    html = html.replace("<!--@SPRITE@-->", build_sprite())
-    html = html.replace("<!--@LOGOTYPE_LIGHT@-->", build_logotype("light"))
-    html = html.replace("<!--@LOGOTYPE_DARK@-->", build_logotype("dark"))
+    html = html.replace("<!--@SPRITE@-->", read_text(os.path.join(ASSETS, "sprite.svg")))
+    html = html.replace("<!--@LOGOTYPE_LIGHT@-->", read_text(os.path.join(ASSETS, "logotype_light.svg")))
+    html = html.replace("<!--@LOGOTYPE_DARK@-->", read_text(os.path.join(ASSETS, "logotype_dark.svg")))
     html = html.replace("<!--@APPICON@-->", build_appicon())
     with open(out, "w", encoding="utf-8") as f:
         f.write(html)

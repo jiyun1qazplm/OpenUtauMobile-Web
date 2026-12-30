@@ -1204,8 +1204,12 @@ safe-buffer/index.js:
     let s = (lyric || '').trim();
     if (!s) return null;
     if (s === '-') return { rest: true, kana: '' };
-    // 拼音/英文暂不支持，原样返回（渲染时会标错）
-    if (/^[A-Za-z]+$/.test(s)) return { latin: s.toLowerCase() };
+    // 罗马字歌词：能整体解析成假名就按假名走（ka → か），否则当拉丁词处理
+    if (/^[A-Za-z]+$/.test(s)) {
+      const rk = romajiToKana(s);
+      if (rk) return { kana: rk };
+      return { latin: s.toLowerCase() };
+    }
     if (/^[0-9]$/.test(s)) s = NUMBER_KANA[s];
     s = hiraToKana(s);
     // 长音标记：ー 在日语中变成前一元音
@@ -1245,6 +1249,87 @@ safe-buffer/index.js:
     ち: 'ちゃちゅちょ', ぢ: 'ぢゃぢゅぢょ', に: 'にゃにゅにょ', ひ: 'ひゃひゅひょ',
     び: 'びゃびゅびょ', ぴ: 'ぴゃぴゅぴょ', み: 'みゃみゅみょ', り: 'りゃりゅりょ'
   };
+
+  /* ---------------- 罗马字 ⇄ 假名（支持用罗马字打歌词） ---------------- */
+  // 假名 → 罗马字（单音节）
+  const KANA_ROMAJI = {
+    あ: 'a', い: 'i', う: 'u', え: 'e', お: 'o', ん: 'n',
+    か: 'ka', き: 'ki', く: 'ku', け: 'ke', こ: 'ko', が: 'ga', ぎ: 'gi', ぐ: 'gu', げ: 'ge', ご: 'go',
+    さ: 'sa', し: 'shi', す: 'su', せ: 'se', そ: 'so', ざ: 'za', じ: 'ji', ず: 'zu', ぜ: 'ze', ぞ: 'zo',
+    た: 'ta', ち: 'chi', つ: 'tsu', て: 'te', と: 'to', だ: 'da', ぢ: 'ji', づ: 'zu', で: 'de', ど: 'do',
+    な: 'na', に: 'ni', ぬ: 'nu', ね: 'ne', の: 'no',
+    は: 'ha', ひ: 'hi', ふ: 'fu', へ: 'he', ほ: 'ho', ば: 'ba', び: 'bi', ぶ: 'bu', べ: 'be', ぼ: 'bo',
+    ぱ: 'pa', ぴ: 'pi', ぷ: 'pu', ぺ: 'pe', ぽ: 'po',
+    ま: 'ma', み: 'mi', む: 'mu', め: 'me', も: 'mo',
+    や: 'ya', ゆ: 'yu', よ: 'yo', ら: 'ra', り: 'ri', る: 'ru', れ: 're', ろ: 'ro',
+    わ: 'wa', を: 'o', ゔ: 'vu', ゐ: 'wi', ゑ: 'we',
+    ぁ: 'a', ぃ: 'i', ぅ: 'u', ぇ: 'e', ぉ: 'o',
+    ゃ: 'ya', ゅ: 'yu', ょ: 'yo', ゎ: 'wa'
+  };
+  // 拗音 → 罗马字
+  const YOON_ROMAJI = {
+    きゃ: 'kya', きゅ: 'kyu', きょ: 'kyo', ぎゃ: 'gya', ぎゅ: 'gyu', ぎょ: 'gyo',
+    しゃ: 'sha', しゅ: 'shu', しょ: 'sho', じゃ: 'ja', じゅ: 'ju', じょ: 'jo',
+    ちゃ: 'cha', ちゅ: 'chu', ちょ: 'cho', ぢゃ: 'dya', ぢゅ: 'dyu', ぢょ: 'dyo',
+    にゃ: 'nya', にゅ: 'nyu', にょ: 'nyo', ひゃ: 'hya', ひゅ: 'hyu', ひょ: 'hyo',
+    びゃ: 'bya', びゅ: 'byu', びょ: 'byo', ぴゃ: 'pya', ぴゅ: 'pyu', ぴょ: 'pyo',
+    みゃ: 'mya', みゅ: 'myu', みょ: 'myo', りゃ: 'rya', りゅ: 'ryu', りょ: 'ryo'
+  };
+  // 罗马字 → 假名（含常见别名拼写）
+  const ROMAJI_TO_KANA = {};
+  (function () {
+    const add = (rom, kana) => { if (!ROMAJI_TO_KANA[rom]) ROMAJI_TO_KANA[rom] = kana; };
+    Object.keys(KANA_ROMAJI).forEach(k => add(KANA_ROMAJI[k], k));
+    Object.keys(YOON_ROMAJI).forEach(k => add(YOON_ROMAJI[k], k));
+    // 常见别名拼写
+    [['si', 'し'], ['shi', 'し'], ['ti', 'ち'], ['chi', 'ち'], ['tu', 'つ'], ['tsu', 'つ'],
+     ['hu', 'ふ'], ['fu', 'ふ'], ['zi', 'じ'], ['ji', 'じ'], ['di', 'ぢ'], ['du', 'づ'],
+     ['zi', 'じ'], ['sya', 'しゃ'], ['syu', 'しゅ'], ['syo', 'しょ'],
+     ['zya', 'じゃ'], ['zyu', 'じゅ'], ['zyo', 'じょ'], ['tya', 'ちゃ'], ['tyu', 'ちゅ'], ['tyo', 'ちょ'],
+     ['dya', 'ぢゃ'], ['dyu', 'ぢゅ'], ['dyo', 'ぢょ'], ['jya', 'じゃ'], ['jyu', 'じゅ'], ['jyo', 'じょ'],
+     ['fa', 'ふぁ'], ['fi', 'ふぃ'], ['fe', 'ふぇ'], ['fo', 'ふぉ'], ['she', 'しぇ'], ['je', 'じぇ'], ['che', 'ちぇ'],
+     ['wi', 'うぃ'], ['we', 'うぇ'], ['wo', 'うぉ'], ['va', 'ゔぁ'], ['vi', 'ゔぃ'], ['vu', 'ゔ'], ['ve', 'ゔぇ'], ['vo', 'ゔぉ']
+    ].forEach(([r, k]) => add(r, k));
+  })();
+  const ROMAJI_KEYS = Object.keys(ROMAJI_TO_KANA).sort((a, b) => b.length - a.length);
+
+  /** 罗马字 → 假名；整串无法解析时返回 null */
+  function romajiToKana(text) {
+    const s = String(text || '').toLowerCase();
+    if (!s || !/^[a-z\-']+$/.test(s)) return null;
+    const out = [];
+    let i = 0;
+    while (i < s.length) {
+      const rest = s.slice(i);
+      // 促音：双写辅音（nn 视作 ん）
+      if (rest.length > 1 && rest[0] === rest[1] && /[bcdfghjklmpqrstvwxyz]/.test(rest[0]) && rest[0] !== 'n') {
+        out.push('っ'); i += 1; continue;
+      }
+      // 拨音：n 后接非元音且不是 y（nya 等由后面的音拍匹配）
+      if (rest[0] === 'n' && !/^(?:n|ny)/.test(rest) && !/^n[aiueo]/.test(rest)) {
+        out.push('ん'); i += 1; continue;
+      }
+      if (rest.startsWith('nn')) { out.push('ん'); i += 2; continue; }
+      let hit = null;
+      for (const k of ROMAJI_KEYS) {
+        if (rest.startsWith(k)) { hit = k; break; }
+      }
+      if (!hit) return null;
+      out.push(ROMAJI_TO_KANA[hit]);
+      i += hit.length;
+    }
+    return out.join('');
+  }
+  K.romajiToKana = romajiToKana;
+
+  /** 假名 → 罗马字（拗音、单音节）；不支持返回 null */
+  function kanaToRomaji(kana) {
+    if (KANA_ROMAJI[kana]) return KANA_ROMAJI[kana];
+    if (YOON_ROMAJI[kana]) return YOON_ROMAJI[kana];
+    return null;
+  }
+  K.kanaToRomaji = kanaToRomaji;
+
 
   /* ---------------- oto.ini 解析（与内核一致） ---------------- */
   function parseOto(text) {
@@ -1381,12 +1466,37 @@ safe-buffer/index.js:
       if (pendingSokuon) plan.push({ kind: 'sokuon' });
       const wantVCV = (firstInNote && prevSyl) || (!firstInNote);
       const prevV = firstInNote ? prevVowel : (prevVowel || 'a');
-      const vcv2 = (prevV || 'a') + u.syl;
-      if (wantVCV && hasSym(vcv2)) plan.push({ kind: 'vcv', sym: vcv2 });
-      else if (u.syl.length > 1 && hasSym(u.syl)) plan.push({ kind: 'cv', sym: u.syl });
-      else if (u.type === 'n') plan.push({ kind: 'cv', sym: hasSym('n') ? 'n' : u.syl });
-      else if (u.syl.length > 1) { plan.push({ kind: 'cons', sym: u.syl[0] }); plan.push({ kind: 'vowel', sym: v }); }
-      else plan.push({ kind: 'vowel', sym: v });
+      const pv = prevV || 'a';
+      const romaji = kanaToRomaji(u.syl);
+      let placed = false;
+      if (wantVCV) {
+        // VCV：优先带空格的 "a か"，兼容无空格写法
+        for (const a of [pv + ' ' + u.syl, pv + u.syl]) {
+          if (hasSym(a)) { plan.push({ kind: 'vcv', sym: a }); placed = true; break; }
+        }
+      } else if (firstInNote) {
+        // 分片第一个音：银行有 "- か" 时用 VCV 头
+        for (const a of ['- ' + u.syl, '-' + u.syl]) {
+          if (hasSym(a)) { plan.push({ kind: 'vcv', sym: a }); placed = true; break; }
+        }
+      }
+      if (!placed) {
+        if (u.type === 'n' && (hasSym('ん') || hasSym('n'))) {
+          plan.push({ kind: 'cv', sym: hasSym('ん') ? 'ん' : 'n' });
+        } else if (hasSym(u.syl)) {
+          plan.push({ kind: 'cv', sym: u.syl });
+        } else if (romaji && hasSym(romaji)) {
+          // 只有罗马字别名的声库（ka / sha 等）
+          plan.push({ kind: 'cv', sym: romaji });
+        } else if (u.syl.length > 1) {
+          plan.push({ kind: 'cons', sym: u.syl[0] });
+          plan.push({ kind: 'vowel', sym: v });
+        } else if (hasSym(v)) {
+          plan.push({ kind: 'vowel', sym: v });
+        } else {
+          plan.push({ kind: 'cv', sym: u.syl, missing: true });
+        }
+      }
       const K0 = plan.length;
       let slot = 0, acc = 0;
       const weights = plan.map(p => p.kind === 'vowel' || p.kind === 'cv' ? 2 : 1);
@@ -2299,6 +2409,22 @@ safe-buffer/index.js:
         done++;
         onProgress && onProgress(done / total);
       }
+      // 音频轨（导入的伴奏/参考音频）：直接作为已渲染分片参与混音
+      for (const part of project.parts) {
+        if (part.kind !== 'wave' || !part._audio) continue;
+        const track = project.tracks[part.trackNo];
+        if (!track || track.Mute || (soloActive && !track.Solo)) continue;
+        const a = part._audio;
+        const ratio = (a.sr || SR) / SR;
+        const len = Math.max(1, Math.floor(a.samples.length / ratio));
+        const L = new Float32Array(len), R = new Float32Array(len);
+        for (let i = 0; i < len; i++) {
+          const sp = i * ratio, i0 = Math.floor(sp), fr = sp - i0;
+          const v = (a.samples[i0] || 0) * (1 - fr) + (a.samples[i0 + 1] || 0) * fr;
+          L[i] = v; R[i] = v;
+        }
+        partsOut.push({ data: { L, R, sr: SR, startMs: axis.tickToMs(part.position) }, volume: track.Volume, pan: track.Pan, muted: false, solo: track.Solo });
+      }
       // 分片数据自带 startMs，直接叠放
       const buf = K.mixdown(partsOut.filter(p => p.data), totalSec, SR, soloActive);
       return { buffer: buf, totalSec, partsOut };
@@ -2598,6 +2724,7 @@ const state = {
   }
 };
 state.scrollY = (119 - 80) * state.keyH;
+K.__state = state;
 /* ========================= 导航 / toast ========================= */
 function nav(id) {
   if (state.nav[state.nav.length - 1] === id) return;
@@ -2614,9 +2741,24 @@ function back() {
     requestAnimationFrame(renderEditor);
     // 页面重新可见时确保音频上下文处于运行状态
     if (K.Render && K.Render.ensureContext) K.Render.ensureContext().catch(() => { });
+    requestWakeLock();
+  } else {
+    releaseWakeLock();
   }
   if (cur === 'singers') renderSingers();
   if (cur === 'settings') renderSettings();
+}
+/* 屏幕常亮（设置项「保持屏幕常亮」） */
+let wakeLock = null;
+async function requestWakeLock() {
+  try {
+    if (!state.settings.keepScreen || !('wakeLock' in navigator) || wakeLock) return;
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+  } catch (e) { wakeLock = null; }
+}
+function releaseWakeLock() {
+  try { if (wakeLock) { wakeLock.release(); wakeLock = null; } } catch (e) { }
 }
 let toastTimer = 0;
 function toast(msg, ms = 2200) {
@@ -2631,7 +2773,7 @@ function toast(msg, ms = 2200) {
 function songTitle() { return A.project.name || '未命名'; }
 function setSongTitle(v) { A.project.name = v; }
 const axisOf = () => U.axis(A.project);
-const bumpRevision = () => { A.revision = (A.revision || 0) + 1; markDirty(); };
+const bumpRevision = () => { A.revision = (A.revision || 0) + 1; markDirty(); scheduleDraftSave(); };
 
 function newProjectObject() {
   const p = A.newProject();
@@ -2675,6 +2817,11 @@ function openProjectInEditor(proj, fileName) {
   if (state.nav.length === 2 && state.nav[0] !== 'editor') state.nav = ['home', 'editor'];
   renderTrackHeads();
   paintNav();
+  // 预加载轨道选用的声库，让音素/音高显示立刻准确
+  Promise.all(P.tracks.map(t => (t.singer ? singersById(t.singer) : null))).then(() => {
+    invalidatePhoneme();
+    if (state.nav[state.nav.length - 1] === 'editor') { drawPhoneme(); drawRoll(); }
+  }).catch(() => { });
 }
 
 
@@ -2765,24 +2912,55 @@ const TL_H = 20, TRACK_H = 60;
 function renderRecent() {
   const host = $('#recentCard');
   if (!host) return;
-  if (!A.recent.length) {
+  if (!A.recent.length && !A.hasDraft) {
     host.innerHTML = '<div class="recent-empty">这里还没有打开过的工程</div>';
     return;
   }
-  host.innerHTML = A.recent.map((name, i) =>
+  const draft = A.hasDraft
+    ? `<button class="recent-row" data-recent="__draft__"><span class="rname">继续上次编辑（自动保存草稿）</span></button>`
+    : '';
+  host.innerHTML = draft + A.recent.map((name, i) =>
     `<button class="recent-row" data-recent="${i}"><span class="rname">${esc(name)}</span></button>`).join('');
   $$('[data-recent]', host).forEach(btn => {
-    btn.onclick = () => openRecentFile(A.recent[+btn.dataset.recent]);
+    btn.onclick = () => {
+      const key = btn.dataset.recent;
+      openRecentFile(key === '__draft__' ? '__draft__' : A.recent[+key]);
+    };
   });
 }
-/* 浏览器无法直接读取上一次的本地路径，让用户重新选择同名文件 */
+/* 最近打开：浏览器不能读本地路径，改为把工程内容存进 IndexedDB，点最近记录直接恢复 */
+async function saveProjectLocal(name, yaml) {
+  try { await K.idb.set('meta', 'proj:' + name, { name, yaml, at: Date.now() }); } catch (e) { }
+}
+async function loadProjectLocal(name) {
+  try { const r = await K.idb.get('meta', 'proj:' + name); return r && r.yaml ? r : null; } catch (e) { return null; }
+}
+let draftTimer = 0;
+function scheduleDraftSave() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    try { if (A.project) saveProjectLocal('__draft__', A.toYaml(A.project)); } catch (e) { }
+  }, 1200);
+}
 function openRecentFile(name) {
   if (!name) return;
-  toast('浏览器不能直接打开上次的路径，请重新选择 ' + name);
-  const inp = document.createElement('input');
-  inp.type = 'file'; inp.accept = '.ustx,.txt,.yaml';
-  inp.onchange = () => { const f = inp.files[0]; if (f) openUstxFile(f); };
-  inp.click();
+  (async () => {
+    const rec = await loadProjectLocal(name);
+    if (rec && rec.yaml) {
+      try {
+        const proj = A.fromYaml(rec.yaml);
+        openProjectInEditor(proj, name === '__draft__' ? ((proj.name || '未命名') + '.ustx') : name);
+        toast(name === '__draft__' ? '已恢复上次编辑的工程' : '已打开 ' + name);
+        return;
+      } catch (e) { console.warn('recent load failed', e); }
+    }
+    // 本地没有存档（比如清过浏览器数据），回退到重新选文件
+    toast('浏览器里找不到 ' + (name === '__draft__' ? '草稿' : name) + '，请重新选择文件');
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = '.ustx,.txt,.yaml';
+    inp.onchange = () => { const f = inp.files[0]; if (f) openUstxFile(f); };
+    inp.click();
+  })();
 }
 
 /* =========================================================================
@@ -2969,7 +3147,8 @@ function drawRoll() {
     const nStart = part.position + n.position;
     const nEnd = nStart + n.duration;
     if (nEnd < tickL || nStart > tickR) return;
-    const step = Math.max(1, Math.round((tickR - tickL) / 300));
+    const presDen = { '原始': 1600, '精细': 500, '中等': 200, '粗略': 80 }[state.settings.precision] || 500;
+    const step = Math.max(1, Math.round((tickR - tickL) / presDen));
     for (let tk = Math.max(nStart, tickL); tk <= Math.min(nEnd, tickR); tk += step) {
       const ms = axis.tickToMs(tk) - axis.tickToMs(nStart);
       const y = K.sampleNotePitch(n, ms) / 10;
@@ -2979,6 +3158,21 @@ function drawRoll() {
     }
   });
   ctx.stroke();
+
+  // 音高锚点（锚点模式下显示）
+  if (state.noteMode === 'anchor') {
+    part.notes.forEach(n => {
+      const nAbsMs = axis.tickToMs(part.position + n.position);
+      (n.pitch.data || []).forEach(pt => {
+        const xx = (axis.msToTick(nAbsMs + pt.X) - left) * ppt;
+        const yy = (119 - n.tone) * kh - sy + kh / 2 - (pt.Y / 10) * kh;
+        if (xx < -20 || xx > w + 20) return;
+        ctx.beginPath(); ctx.arc(xx, yy, sel.has(n) ? 4.2 : 3, 0, Math.PI * 2);
+        ctx.fillStyle = sel.has(n) ? '#ffd400' : 'rgba(255,212,0,.5)'; ctx.fill();
+        if (sel.has(n)) { ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 1; ctx.stroke(); }
+      });
+    });
+  }
 
   // 表情曲线（主表情若为曲线型，画在卷帘上）
   const primary = P.expSelectors[P.expPrimary];
@@ -3128,7 +3322,18 @@ function phonize(n, part) {
 }
 function currentBank() {
   const tr = selTrack();
-  return tr && tr.singer ? A.banks[tr.singer] || null : null;
+  if (!tr || !tr.singer) return null;
+  if (A.banks[tr.singer]) return A.banks[tr.singer];
+  // 声库还没加载：后台加载后再刷新音素显示（否则界面会按“无音库”推测出 VCV 音素）
+  if (!A.bankLoading) A.bankLoading = {};
+  if (!A.bankLoading[tr.singer]) {
+    A.bankLoading[tr.singer] = true;
+    singersById(tr.singer).then(b => {
+      if (b) { invalidatePhoneme(); if (state.nav[state.nav.length - 1] === 'editor') { drawPhoneme(); drawRoll(); } }
+      else A.bankLoading[tr.singer] = false;
+    }).catch(() => { A.bankLoading[tr.singer] = false; });
+  }
+  return null;
 }
 
 /* ---------------- 表情区 ---------------- */
@@ -3339,6 +3544,39 @@ function bindRoll() {
       }
       return;
     }
+    if (state.noteMode === 'vibrato') {
+      if (n) openVibratoEditor(n); else toast('点击一个音符来调整颤音');
+      return;
+    }
+    if (state.noteMode === 'anchor') {
+      if (!n) return;
+      state.selected.clear(); state.selected.add(n);
+      const axis2 = axisOf();
+      const nStart = part.position + n.position;
+      const nAbsMs = axis2.tickToMs(nStart);
+      const tick = xToTick(px, state.prLeft, state.prPpt);
+      const relMs = axis2.tickToMs(tick) - nAbsMs;
+      const pts = n.pitch.data;
+      let best = -1, bestD = 1e9;
+      for (let i = 0; i < pts.length; i++) {
+        const pxp = (axis2.msToTick(nAbsMs + pts[i].X) - state.prLeft) * state.prPpt;
+        const dd = Math.abs(pxp - px);
+        if (dd < bestD) { bestD = dd; best = i; }
+      }
+      pushHistory();
+      if (bestD > 10) {
+        // 在音符上点击：新增锚点（音高取点击位置）
+        const semi = ((119 - n.tone) * state.keyH - state.scrollY + state.keyH / 2 - py) / state.keyH;
+        if (pts.length >= 10) { toast('锚点太多了'); return; }
+        const nx = { X: clamp(Math.round(relMs), -200, Math.max(0, axis2.tickToMs(nStart + n.duration) - nAbsMs + 200)), Y: Math.round(semi * 10), shape: 'io' };
+        pts.push(nx);
+        pts.sort((a, b2) => a.X - b2.X);
+        best = pts.indexOf(nx);
+      }
+      drag = { anchor: true, n, index: best, py, baseY: pts[best].Y };
+      drawRoll();
+      return;
+    }
     if (n) {
       const now = performance.now();
       if (state.lastTap.note === n && now - state.lastTap.time < 340) {
@@ -3347,6 +3585,11 @@ function bindRoll() {
         return;
       }
       state.lastTap = { note: n, time: now };
+      if (e.shiftKey || e.ctrlKey || e.metaKey) {
+        if (state.selected.has(n)) state.selected.delete(n); else state.selected.add(n);
+        drawRoll(); drawPhoneme();
+        return;
+      }
       if (!state.selected.has(n)) { state.selected.clear(); state.selected.add(n); }
       drag = {
         n, px, py, started: false, moved: false,
@@ -3374,6 +3617,13 @@ function bindRoll() {
       const semis = (drag.py - py) / state.keyH;
       drag.n.pitch.data.forEach((p, i) => { p.Y = drag.base[i] + semis * 10; });
       drag.n.pitch.data.sort((a, b) => a.X - b.X);
+      drawRoll();
+      return;
+    }
+    if (drag.anchor) {
+      const pt = drag.n.pitch.data[drag.index];
+      if (!pt) return;
+      pt.Y = Math.round(drag.baseY + (drag.py - py) / state.keyH * 10);
       drawRoll();
       return;
     }
@@ -3557,6 +3807,7 @@ function bindKeys() {
   });
 }
 async function previewTone(tone) {
+  if (state.settings.pianoClick === '无声') return;
   if (!A.singers.length) { toast('还没有歌手声库'); return; }
   const tr = selTrack();
   const singer = await K.loadBank(tr && tr.singer ? tr.singer : A.singers[0].id);
@@ -3678,13 +3929,25 @@ async function playFull() {
     await K.Render.play(res.buffer, startSec);
     lastFrame = performance.now();
     updatePlayIcon();
+    let lastDraw = 0;
+    const fps = clamp(+state.settings.refreshRate || 60, 1, 60);
     const loop = ts => {
       if (!state.playing) return;
       const dt = Math.min(0.1, (ts - lastFrame) / 1000);
       lastFrame = ts;
       state.playTick += dt * (axisOf().bpmAt(state.playTick) / 60) * RES;
       if (state.playTick > trackEnd()) { state.playTick = trackEnd(); stopPlay(); return; }
-      drawTrack(); drawRoll(); drawPhoneme(); drawExp();
+      if (!lastDraw || ts - lastDraw >= 1000 / fps) {
+        lastDraw = ts;
+        if (state.settings.autoScroll) {
+          const cv = $('#rollCanvas');
+          const w = cv ? cv.getBoundingClientRect().width : 0;
+          if (w && (state.playTick - state.prLeft) * state.prPpt > w * 0.92) {
+            state.prLeft = Math.max(0, state.playTick - (w * 0.2) / state.prPpt);
+          }
+        }
+        drawTrack(); drawRoll(); drawPhoneme(); drawExp();
+      }
       rafId = requestAnimationFrame(loop);
     };
     rafId = requestAnimationFrame(loop);
@@ -3859,7 +4122,9 @@ function openUstxFile(file) {
   const fr = new FileReader();
   fr.onload = () => {
     try {
-      const proj = A.fromYaml(String(fr.result));
+      const text = String(fr.result);
+      const proj = A.fromYaml(text);
+      saveProjectLocal(file.name, text);
       openProjectInEditor(proj, file.name);
       toast('已打开 ' + file.name);
     } catch (e) {
@@ -3875,6 +4140,7 @@ function saveUstx() {
   downloadBlob(blob, name + '.ustx');
   A.fileName = name + '.ustx';
   A.dirty = false;
+  saveProjectLocal(A.fileName, yaml);
   renderEditor();
   toast('已保存 ' + name + '.ustx');
 }
@@ -3891,7 +4157,7 @@ function downloadBlob(blob, name) {
 function moreMenu() {
   const items = [
     ['导入音频', () => importAudio()],
-    ['导入 MIDI', () => toast('MIDI 导入暂未实现')],
+    ['导入 MIDI', () => importMidi()],
     ['导入轨道', () => importTrack()],
     ['导出音频', () => exportAudio()],
     ['导出工程', () => saveUstx()],
@@ -3901,6 +4167,10 @@ function moreMenu() {
     ['工程另存为', () => saveUstxAs()],
     ['表情管理', () => manageExpressions()],
     ['量化', () => quantize()],
+    ['全选音符', () => selectAllNotes()],
+    ['复制音符', () => copySelectedNotes()],
+    ['粘贴音符', () => pasteNotes()],
+    ['批量歌词', () => batchLyrics()],
     ['声音诊断', () => soundDiagnostic()],
     ['重命名', () => renameSong()]
   ];
@@ -3927,7 +4197,9 @@ function saveUstxAs() {
         if (!/\.ustx$/i.test(n)) n += '.ustx';
         A.fileName = n;
         setSongTitle(n.replace(/\.ustx$/i, ''));
-        downloadBlob(new Blob([A.toYaml(A.project)], { type: 'text/plain;charset=utf-8' }), n);
+        const yaml = A.toYaml(A.project);
+        downloadBlob(new Blob([yaml], { type: 'text/plain;charset=utf-8' }), n);
+        saveProjectLocal(n, yaml);
         A.dirty = false;
         renderEditor();
       }
@@ -3994,28 +4266,110 @@ function quantize() {
   renderEditor();
   toast('已量化 ' + count + ' 个音符');
 }
+async function importAudioToProject(f) {
+  try {
+    showBusy('正在解码音频', 0.3);
+    const samples = await K.decodeToFloat(await f.arrayBuffer());
+    hideBusy();
+    const sr = samples._rate || 44100;
+    const durSec = samples.length / sr;
+    const ticks = Math.max(RES, Math.round(durSec * 1000 * (axisOf().bpmAt(0) / 60000) * RES));
+    pushHistory();
+    const trIdx = A.project.tracks.length;
+    const tr = A.newTrack(trIdx + 1);
+    tr.TrackName = (f.name.replace(/\.[^.]+$/, '').slice(0, 16) || '音频');
+    A.project.tracks.push(tr);
+    const pt = U.addPart(A.project, trIdx, 0, ticks);
+    pt.name = f.name;
+    pt.kind = 'wave';
+    pt._audio = { samples, sr };
+    state.selTrack = trIdx; state.selPart = 0;
+    bumpRevision(); renderTrackHeads(); renderEditor();
+    toast('已导入音频 ' + f.name + '（会一起混进播放与导出；刷新后需重新导入）', 3500);
+  } catch (e) { hideBusy(); toast('导入音频失败：' + e.message); console.error(e); }
+}
 function importAudio() {
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = 'audio/*';
+  inp.onchange = async () => { const f = inp.files[0]; if (!f) return; await importAudioToProject(f); };
+  inp.click();
+}
+
+/* ---------------- MIDI 导入 ---------------- */
+function parseMidiFile(ab) {
+  const dv = new DataView(ab);
+  let p = 0;
+  const str = n => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(dv.getUint8(p + i)); p += n; return s; };
+  const u16 = () => { const v = dv.getUint16(p); p += 2; return v; };
+  const u32 = () => { const v = dv.getUint32(p); p += 4; return v; };
+  const vlq = () => { let v = 0; for (; ;) { const b = dv.getUint8(p++); v = (v << 7) | (b & 0x7f); if (!(b & 0x80)) return v; } };
+  if (str(4) !== 'MThd') throw new Error('不是 MIDI 文件');
+  const hlen = u32();
+  u16(); // format
+  const ntrks = u16(), division = u16();
+  p = 8 + hlen;
+  const notes = [];
+  for (let t = 0; t < ntrks; t++) {
+    if (str(4) !== 'MTrk') break;
+    const len = u32();
+    const end = Math.min(dv.byteLength, p + len);
+    let tick = 0, running = 0;
+    const active = new Map();
+    while (p < end) {
+      tick += vlq();
+      let st = dv.getUint8(p);
+      if (st & 0x80) { p++; running = st; } else { st = running; }
+      if (st === 0xff) { p++; const l = vlq(); p += l; continue; }
+      if (st === 0xf0 || st === 0xf7) { const l = vlq(); p += l; continue; }
+      const hi = st & 0xf0;
+      if (hi === 0xc0 || hi === 0xd0) { p += 1; continue; }
+      if (hi < 0x80 || hi > 0xe0) { p += 1; continue; }
+      const d1 = dv.getUint8(p), d2 = dv.getUint8(p + 1);
+      p += 2;
+      if (hi === 0x90 && d2 > 0) {
+        const key = d1;
+        if (!active.has(key)) active.set(key, []);
+        active.get(key).push({ tick, vel: d2 });
+      } else if (hi === 0x80 || (hi === 0x90 && d2 === 0)) {
+        const arr = active.get(d1);
+        if (arr && arr.length) {
+          const s0 = arr.shift();
+          notes.push({ tick: s0.tick, dur: Math.max(1, tick - s0.tick), key: d1, vel: s0.vel });
+        }
+      }
+    }
+    p = end;
+  }
+  return { division: division || 480, notes };
+}
+function importMidi() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.mid,.midi,audio/midi';
   inp.onchange = async () => {
     const f = inp.files[0]; if (!f) return;
-    const url = URL.createObjectURL(f);
-    const audio = new Audio(url);
-    audio.onloadedmetadata = () => {
-      const tr = A.project.tracks[0];
-      const ticks = Math.round(audio.duration * 2 * RES * (120 / axisOf().bpmAt(0)));
-      const pt = U.addPart(A.project, 0, 0, ticks);
-      pt.name = f.name;
-      pt._audioUrl = url;
-      pt.kind = 'wave';
+    try {
+      const { division, notes } = parseMidiFile(await f.arrayBuffer());
+      if (!notes.length) { toast('这个 MIDI 文件里没有音符'); return; }
+      const scale = RES / division;
+      const minTick = Math.min(...notes.map(n => n.tick));
+      const endTick = Math.max(...notes.map(n => (n.tick - minTick + n.dur) * scale));
       pushHistory();
-      bumpRevision();
-      renderTrackHeads(); renderEditor();
-      toast('已导入音频 ' + f.name + '（仅作参考轨，不参与渲染）');
-    };
+      const trIdx = A.project.tracks.length;
+      const tr = A.newTrack(trIdx + 1);
+      tr.singer = (selTrack() && selTrack().singer) || (A.singers[0] ? A.singers[0].id : '');
+      tr.TrackName = (f.name.replace(/\.(mid|midi)$/i, '').slice(0, 16) || 'MIDI');
+      A.project.tracks.push(tr);
+      const pt = U.addPart(A.project, trIdx, 0, Math.max(RES, Math.ceil(endTick / RES) * RES));
+      pt.name = tr.TrackName;
+      notes.forEach(n => U.addNote(pt, Math.round((n.tick - minTick) * scale), clamp(n.key, 0, 119), Math.max(15, Math.round(n.dur * scale)), K.DEFAULT_LYRIC));
+      state.selTrack = trIdx; state.selPart = 0;
+      invalidatePhoneme(); bumpRevision(); renderTrackHeads(); renderEditor();
+      toast('已导入 MIDI：' + notes.length + ' 个音符');
+    } catch (e) { toast('MIDI 导入失败：' + e.message); console.error(e); }
   };
   inp.click();
 }
+
 function importTrack() {
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = '.ustx,.txt';
@@ -4162,6 +4516,26 @@ function tempoPopup(kind) {
   }
 }
 
+/* ---------------- 轨道颜色 ---------------- */
+function pickTrackColor(tr) {
+  const names = Object.keys(K.TRACK_COLORS);
+  openPopup({
+    title: '轨道颜色',
+    body: `<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">${names.map(n => `
+        <button class="menu-row" data-color-name="${esc(n)}" style="flex-direction:column;gap:4px;padding:8px 4px;border:1px solid ${tr.TrackColor === n ? 'var(--primary)' : 'transparent'}">
+          <span style="width:26px;height:26px;border-radius:50%;background:${K.TRACK_COLORS[n]};display:block"></span>
+          <span style="font-size:11px">${esc(n)}</span>
+        </button>`).join('')}</div>`,
+    buttons: [{ text: '取消', cls: 'ghost' }],
+    width: 'min(400px, 94vw)',
+    onOpen: (pop, close) => $$('[data-color-name]', pop).forEach(b => b.onclick = () => {
+      pushHistory();
+      U.setTrackColor(tr, b.dataset.colorName);
+      bumpRevision(); close(); renderTrackHeads(); renderEditor(); renderDetailPanel();
+    })
+  });
+}
+
 /* ---------------- 详情面板 ---------------- */
 function renderDetailPanel() {
   const panel = $('#detailPanel');
@@ -4172,7 +4546,7 @@ function renderDetailPanel() {
   const P = A.project;
   panel.innerHTML = `
     <div class="dp-row">
-      <div class="swatch" style="background:${U.trackColor(tr)}"></div>
+      <div class="swatch" data-color="1" style="background:${U.trackColor(tr)};cursor:pointer" title="点击更换轨道颜色"></div>
       <div class="dp-title">${esc(tr.TrackName)}</div>
       <div class="dp-small">#${state.selTrack + 1}</div>
     </div>
@@ -4188,6 +4562,8 @@ function renderDetailPanel() {
       <button class="dp-mini-btn" data-move="del"><svg class="ico"><use href="#ico-delete"></use></svg></button>
       <button class="dp-mini-btn" data-move="down">↓</button>
     </div>`;
+  const sw = $('[data-color]', panel);
+  if (sw) sw.onclick = () => pickTrackColor(tr);
   $('[data-vol]', panel).oninput = e => { tr.Volume = +e.target.value; e.target.nextElementSibling.textContent = tr.Volume + ' dB'; };
   $('[data-pan]', panel).oninput = e => { tr.Pan = +e.target.value; e.target.nextElementSibling.textContent = tr.Pan; };
   $$('[data-popup]', panel).forEach(b => b.onclick = () => tempoPopup(b.dataset.popup));
@@ -4350,6 +4726,7 @@ function renderSettings() {
     const k = el.dataset.toggle;
     state.settings[k] = !state.settings[k];
     el.classList.toggle('on', state.settings[k]);
+    if (k === 'keepScreen') { state.settings[k] ? requestWakeLock() : releaseWakeLock(); }
     saveSettings();
   });
   $$('[data-slider]').forEach(el => el.oninput = () => {
@@ -4427,6 +4804,7 @@ async function boot() {
   applyTheme(savedTheme === 'light' ? 'light' : 'dark');
   loadRecent();
   loadSettings();
+  try { A.hasDraft = !!(await loadProjectLocal('__draft__')); } catch (e) { A.hasDraft = false; }
   renderRecent();
   A.project = A.normalizeProject(A.newProject());
   if (A.__dbg) console.log('[boot] start');
@@ -4549,10 +4927,8 @@ function bindGlobal() {
   $$('.mode-btn').forEach(b => b.onclick = () => {
     state.noteMode = b.dataset.mode;
     $$('.mode-btn').forEach(x => x.classList.toggle('active', x === b));
-    if (b.dataset.mode !== 'note') toast({ pitch: '音高线编辑：在音高线上上下拖动', anchor: '音高锚点编辑（App 内也暂未启用）', vibrato: '颤音编辑（App 内也暂未启用）' }[b.dataset.mode] || '');
-  });
-  $$('.note-modes [data-mode="anchor"], .note-modes [data-mode="vibrato"]').forEach(b => {
-    b.onclick = () => toast('该编辑模式在 App 内也标记为未完成');
+    if (b.dataset.mode !== 'note') toast({ pitch: '音高线编辑：在音高线上上下拖动', anchor: '音高锚点：点击音符添加锚点，拖动可调整音高', vibrato: '颤音：点击音符调整颤音参数' }[b.dataset.mode] || '');
+    drawRoll();
   });
   $('#btnExpPrimary').onclick = () => {
     openPopup({
@@ -4600,6 +4976,117 @@ function bindGlobal() {
     if (e.key === 'Delete' || e.key === 'Backspace') deleteSelectedNotes();
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveUstx(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selectAllNotes(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); copySelectedNotes(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteNotes(); }
+  });
+}
+
+/* ---------------- 颤音编辑 ---------------- */
+function openVibratoEditor(n) {
+  const v0 = Object.assign({}, K.VIBRATO, n.vibrato || {});
+  const row = (label, key, min, max, step, unit = '') => `
+    <div class="field-label">${label}<span id="vib_${key}_val" style="float:right">${v0[key]}${unit}</span></div>
+    <input class="input" type="range" id="vib_${key}" min="${min}" max="${max}" step="${step}" value="${v0[key]}" style="padding:0">`;
+  openPopup({
+    title: '颤音',
+    body: `<div class="popup-list" style="margin-bottom:6px">
+        <button class="menu-row" id="vibToggle">颤音开关<span class="chev" id="vibState">${v0.depth > 0 ? '开' : '关'}</span></button>
+      </div>
+      ${row('深度', 'depth', 0, 100, 1)}
+      ${row('周期', 'period', 40, 300, 1, ' ms')}
+      ${row('长度', 'length', 0, 100, 1, ' %')}
+      ${row('淡入', 'in', 0, 100, 1, ' %')}
+      ${row('淡出', 'out', 0, 100, 1, ' %')}`,
+    buttons: [{ text: '取消', cls: 'ghost' }, {
+      text: '确定', onClick: p => {
+        const v = {};
+        ['depth', 'period', 'length', 'in', 'out'].forEach(k => { v[k] = +$('#vib_' + k, p).value; });
+        pushHistory();
+        n.vibrato = Object.assign({}, K.VIBRATO, n.vibrato || {}, v);
+        bumpRevision();
+        toast('已更新颤音');
+      }
+    }],
+    onOpen: p => {
+      const toggle = $('#vibToggle', p);
+      const stateEl = $('#vibState', p);
+      let depthBefore = v0.depth;
+      toggle.onclick = () => {
+        const cur = +$('#vib_depth', p).value;
+        if (cur > 0) { depthBefore = cur; $('#vib_depth', p).value = 0; }
+        else { $('#vib_depth', p).value = depthBefore > 0 ? depthBefore : 25; }
+        const nv = +$('#vib_depth', p).value;
+        $('#vib_depth_val', p).textContent = nv;
+        stateEl.textContent = nv > 0 ? '开' : '关';
+      };
+      ['depth', 'period', 'length', 'in', 'out'].forEach(k => {
+        const inp = $('#vib_' + k, p);
+        inp.oninput = () => { $('#vib_' + k + '_val', p).textContent = inp.value + (k === 'period' ? ' ms' : (k === 'depth' ? '' : ' %')); };
+      });
+    }
+  });
+}
+
+/* ---------------- 选择 / 复制 / 粘贴 / 批量歌词 ---------------- */
+function selectAllNotes() {
+  const part = selPart();
+  if (!part) return;
+  state.selected = new Set(part.notes);
+  drawRoll(); drawPhoneme();
+  toast('已全选 ' + part.notes.length + ' 个音符');
+}
+function copySelectedNotes() {
+  const part = selPart();
+  if (!part || !state.selected.size) { toast('请先选中音符'); return; }
+  state.clipboard = [...state.selected].sort((a, b) => a.position - b.position).map(n => JSON.parse(JSON.stringify({
+    position: n.position, tone: n.tone, duration: n.duration, lyric: n.lyric,
+    pitch: n.pitch, vibrato: n.vibrato, phonemeExpressions: n.phonemeExpressions || []
+  })));
+  toast('已复制 ' + state.clipboard.length + ' 个音符');
+}
+function pasteNotes() {
+  const part = selPart();
+  if (!part) return;
+  const clip = state.clipboard;
+  if (!clip || !clip.length) { toast('还没有复制过音符'); return; }
+  pushHistory();
+  const minPos = Math.min(...clip.map(n => n.position));
+  const base = Math.max(0, snapTick(state.playTick - part.position)) - minPos;
+  const created = clip.map(n => {
+    const nn = K.makeNote(Math.max(0, base + n.position), n.duration, n.tone, n.lyric);
+    nn.pitch = JSON.parse(JSON.stringify(n.pitch));
+    nn.vibrato = Object.assign({}, nn.vibrato, n.vibrato || {});
+    nn.phonemeExpressions = JSON.parse(JSON.stringify(n.phonemeExpressions || []));
+    part.notes.push(nn);
+    return nn;
+  });
+  part.notes.sort((a, b) => a.position - b.position);
+  U.extendPart(part);
+  state.selected = new Set(created);
+  invalidatePhoneme(); bumpRevision(); renderEditor();
+  toast('已粘贴 ' + created.length + ' 个音符');
+}
+function batchLyrics() {
+  const part = selPart();
+  if (!part) return;
+  let targets = [...state.selected].sort((a, b) => a.position - b.position);
+  if (!targets.length) targets = [...part.notes].sort((a, b) => a.position - b.position);
+  if (!targets.length) { toast('当前分片还没有音符'); return; }
+  const scope = state.selected.size ? '选中的 ' + targets.length + ' 个音符' : '当前分片的全部 ' + targets.length + ' 个音符';
+  openPopup({
+    title: '批量歌词',
+    body: `<div class="field-label">歌词（空格或换行分隔，按时间顺序填入${scope}）</div>
+      <textarea class="input" id="batchLyricsText" rows="4" style="height:92px;padding:8px;line-height:1.5;resize:vertical"></textarea>`,
+    buttons: [{ text: '取消', cls: 'ghost' }, { text: '填入', onClick: p => {
+      const words = $('#batchLyricsText', p).value.trim().split(/[\s,，、]+/).filter(Boolean);
+      if (!words.length) { toast('请输入歌词'); return false; }
+      pushHistory();
+      words.slice(0, targets.length).forEach((w, i) => { targets[i].lyric = w; });
+      U.extendPart(part);
+      invalidatePhoneme(); bumpRevision(); renderEditor();
+      toast('已填入 ' + Math.min(words.length, targets.length) + ' 个歌词');
+    } }]
   });
 }
 
@@ -4676,8 +5163,7 @@ function openFilePicker() {
   inp.onchange = () => { const f = inp.files[0]; if (f) { close(); openUstxFile(f); } };
   $$('[data-recent-name]', pop).forEach(b => b.onclick = () => {
     close();
-    toast('最近打开的文件需要手动选择（浏览器无法直接读取本地路径）');
-    $('#btnOpen').click();
+    openRecentFile(b.dataset.recentName);
   });
 }
 

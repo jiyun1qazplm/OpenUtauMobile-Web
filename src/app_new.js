@@ -1,301 +1,3 @@
-'use strict';
-/* =========================================================================
-   OpenUtau Mobile 网页版 —— 带真实引擎的编辑器
-   ========================================================================= */
-const $ = (s, r = document) => r.querySelector(s);
-const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-function esc(s) {
-  return String(s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
-}
-function rgba(hex, a) {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
-  if (!m) return hex;
-  const n = parseInt(m[1], 16);
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
-}
-function rr(ctx, x, y, w, h, r) {
-  if (w <= 0 || h <= 0) return;
-  r = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-const LOGOS = {};
-function cacheLogos() {
-  $$('#logoSources [data-logo]').forEach(s => { LOGOS[s.dataset.logo] = s.innerHTML; });
-}
-function applyTheme(theme) {
-  state.theme = theme === 'light' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = state.theme;
-  const meta = $('meta[name="theme-color"]');
-  if (meta) meta.content = state.theme === 'dark' ? '#303030' : '#D0D0D0';
-  $$('.logotype').forEach(el => { el.innerHTML = LOGOS[state.theme] || LOGOS.dark || ''; });
-  refreshColors();
-  if (state.nav[state.nav.length - 1] === 'editor') renderEditor();
-}
-
-let COL = {};
-function refreshColors() {
-  const cs = getComputedStyle(document.documentElement);
-  const g = n => cs.getPropertyValue(n).trim();
-  COL = {
-    primary: g('--primary'), primaryDerive: g('--primary-derive'),
-    text: g('--text'), textDim: g('--text-dim'), window: g('--window'),
-    titlebar: g('--titlebar'), trackTop: g('--track-h-top'), trackHeader: g('--track-header'),
-    trackBg: g('--track-bg'), panel: g('--panel'), divider: g('--divider'),
-    itemDivider: g('--item-divider'), expBg: g('--exp-bg'), expSide: g('--exp-side'),
-    handle: g('--handle'), keyWhite: g('--key-white'), keyBlack: g('--key-black'),
-    keyTextWhite: g('--key-text-white'), keyTextBlack: g('--key-text-black'),
-    rollWhite: g('--roll-white'), rollBlack: g('--roll-black'),
-    barline: g('--barline'), beatline: g('--beatline'), timelineBg: g('--timeline-bg'),
-    playhead: g('--playhead'), lyrics: g('--lyrics'), partLabel: g('--part-label'),
-    pitch: g('--pitch'), selectedNote: g('--selected-note'), iconPrimary: g('--icon-primary'),
-    outside: g('--outside')
-  };
-}
-
-/* K: 引擎模块；A: 运行状态挂载在同一命名空间；U: 数据集适配层（U = K.A） */
-const K = window.OU;
-const A = K;
-const U = K.A;
-if (!K || !U) console.error('引擎模块未加载：window.OU =', K);
-const RES = 480;
-
-/* ========================= 运行状态 ========================= */
-A.project = null;
-A.singers = [];
-A.banks = {};
-A.recent = [];
-A.dirty = false;
-A.fileName = '';
-
-const state = {
-  theme: 'dark',
-  nav: ['home'],
-  selTrack: 0,
-  selPart: 0,
-  selected: new Set(),
-  expSel: new Set(),
-  noteMode: 'note',
-  expTool: 'hand',
-  snap: true,
-  snapDiv: 4,
-  detail: false,
-  playing: false,
-  playTick: 0,
-  trackPpt: 0.052,
-  trackLeft: 0,
-  prLeft: 0,
-  prPpt: 0.07,
-  keyH: 14,
-  scrollY: 0,
-  mousePan: null,
-  pinch: null,
-  suppressUntil: 0,
-  tapBlock: 0,
-  suppressClick: false,
-  expHeight: 150,
-  expGain: 1,
-  drawCursor: null,
-  undo: [],
-  redo: [],
-  lastTap: { note: null, time: 0 },
-  settings: {
-    autoScroll: true, refreshRate: 60, precision: '精细', portrait: true,
-    customPortrait: false, keepScreen: true, pianoClick: '无声',
-    preRender: true, skipMuted: false, output: '扬声器',
-    theme: '深色', language: '简体中文'
-  }
-};
-state.scrollY = (119 - 80) * state.keyH;
-/* ========================= 导航 / toast ========================= */
-function nav(id) {
-  if (state.nav[state.nav.length - 1] === id) return;
-  state.nav.push(id);
-  paintNav();
-}
-function back() {
-  if (state.nav.length > 1) { state.nav.pop(); paintNav(); }
-}function paintNav() {
-  const cur = state.nav[state.nav.length - 1];
-  $$('.screen').forEach(s => s.classList.toggle('active', s.id === 'screen-' + cur));
-  if (cur === 'editor') { if (!$('#trackHeads').children.length) renderTrackHeads(); requestAnimationFrame(renderEditor); }
-  if (cur === 'singers') renderSingers();
-  if (cur === 'settings') renderSettings();
-}
-let toastTimer = 0;
-function toast(msg, ms = 2200) {
-  const t = $('#toast');
-  t.textContent = msg;
-  t.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
-}
-
-/* ========================= 首页 ========================= *//* ---------------- 工程工具 ---------------- */
-function songTitle() { return A.project.name || '未命名'; }
-function setSongTitle(v) { A.project.name = v; }
-const axisOf = () => U.axis(A.project);
-const bumpRevision = () => { A.revision = (A.revision || 0) + 1; markDirty(); };
-
-function newProjectObject() {
-  const p = A.newProject();
-  p.tracks[0].TrackName = '主唱';
-  p.tracks[0].TrackColor = 'Pink';
-  if (A.singers.length) p.tracks[0].singer = A.singers[0].id;
-  return p;
-}
-
-/* 打开工程：加入最近列表 */
-function openProjectInEditor(proj, fileName) {
-  const P = A.normalizeProject(proj);
-  A.project = P;
-  A.fileName = fileName || (P.name + '.ustx');
-  A.revision = (A.revision || 0) + 1;
-  A.dirty = false;
-  if (!A.recent.includes(fileName || '')) {
-    A.recent = [fileName || (P.name + '.ustx')].concat(A.recent.filter(r => r !== fileName)).slice(0, 20);
-    saveRecent();
-  }
-  state.selTrack = 0;
-  state.selPart = 0;
-  state.selected.clear();
-  state.expSel.clear();
-  state.playTick = 0;
-  const first = U.partsOf(P, 0)[0] || P.parts[0];
-  // 视野对准分片里的音符音域
-  const allNotes = P.parts.reduce((a, p2) => a.concat(p2.notes), []);
-  if (allNotes.length) {
-    const lo = Math.min(...allNotes.map(n => n.tone)), hi = Math.max(...allNotes.map(n => n.tone));
-    const mid = (lo + hi) / 2;
-    state.scrollY = clamp((119 - mid) * state.keyH - 160, 0, 119 * state.keyH - 40);
-  } else state.scrollY = (119 - 72) * state.keyH;
-  if (first) {
-    state.prLeft = Math.max(0, first.position - 480);
-    state.trackLeft = Math.max(0, first.position - 1920);
-  } else {
-    state.prLeft = 0; state.trackLeft = 0;
-  }
-  state.nav = [state.nav[0] === 'editor' ? 'editor' : 'home', 'editor'];
-  if (state.nav.length === 2 && state.nav[0] !== 'editor') state.nav = ['home', 'editor'];
-  renderTrackHeads();
-  paintNav();
-}
-
-
-
-
-/* ========================= 编辑器：轨道头 ========================= */
-/* ---------------- 歌手查找 ---------------- */
-function singerById(id) { return A.singers.find(s => s.id === id) || null; }
-function singerLabel(id) {
-  const s = singerById(id);
-  return s ? s.name : null;
-}
-function trackSinger(t) {
-  const s = singerById(t.singer);
-  if (s && s.avatar) return { kind: 'img', src: s.avatar };
-  return { kind: 'text', text: s ? (s.name || '?').slice(0, 1) : '?', none: !s };
-}
-
-function renderTrackHeads() {
-  const host = $('#trackHeads');
-  if (!host || !A.project) return;
-  host.innerHTML = '';
-  A.project.tracks.forEach((tr, i) => {
-    const sg = trackSinger(tr);
-    const head = document.createElement('div');
-    head.className = 'track-head' + (i === state.selTrack ? ' current' : '') + (tr.Mute ? ' muted' : '');
-    head.style.height = '60px';
-    head.innerHTML = `
-      <div class="ttag" style="background:${U.trackColor(tr)}" data-act="mute"><span>${i + 1}</span><div class="muted-layer"></div></div>
-      <div class="tinfo">
-        <div class="avatar ${sg.none ? 'no-singer' : ''}" data-act="singer">${sg.kind === 'img' ? `<img src="${sg.src}" alt="">` : esc(sg.text)}</div>
-        <div class="tname" data-act="rename">${esc(tr.TrackName)}</div>
-      </div>`;
-    head.addEventListener('click', e => {
-      const act = e.target.closest('[data-act]')?.dataset.act;
-      state.selTrack = i;
-      if (act === 'mute') { pushHistory(); U.setMuted(tr, !tr.Mute); renderTrackHeads(); drawTrack(); }
-      else if (act === 'singer') { pushHistory(); chooseSinger(i); }
-      else if (act === 'rename') { pushHistory(); renameTrack(i); }
-      else { selectFirstPart(i); }
-      drawTrack();
-    });
-    host.appendChild(head);
-  });
-  updateTrackAreaHeight();
-}
-function selectFirstPart(trackNo) {
-  state.selTrack = trackNo;
-  state.selPart = 0;
-  state.selected.clear();
-  state.expSel.clear();
-  const pt = U.partsOf(A.project, trackNo)[0];
-  if (pt) state.prLeft = Math.max(0, pt.position - 480);
-  renderTrackHeads();
-  renderEditor();
-}
-const selTrack = () => A.project.tracks[state.selTrack];
-const selParts = () => U.partsOf(A.project, state.selTrack);
-const selPart = () => selParts()[state.selPart] || null;
-const trackEnd = () => A.project.parts.reduce((m, pt) => Math.max(m, U.partEnd(pt)), 0);
-const ticksPerBar = () => U.barTicks(A.project, 1);
-function mixColor(hex, a) { return rgba(hex, a); }
-function lighten(hex, k) {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex); if (!m) return hex;
-  const n = parseInt(m[1], 16);
-  const f = c => Math.min(255, Math.round(c + (255 - c) * k));
-  return `rgb(${f((n >> 16) & 255)},${f((n >> 8) & 255)},${f(n & 255)})`;
-}
-/* ========================= 编辑器：画布基础 ========================= */
-function ctxOf(cv) {
-  const r = cv.getBoundingClientRect();
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  const w = Math.max(1, Math.round(r.width));
-  const h = Math.max(1, Math.round(r.height));
-  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
-    cv.width = Math.round(w * dpr);
-    cv.height = Math.round(h * dpr);
-  }
-  const ctx = cv.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
-  return { ctx, w, h };
-}
-const TL_H = 20, TRACK_H = 60;
-
-
-/* ========================= 首页 ========================= */
-function renderRecent() {
-  const host = $('#recentCard');
-  if (!host) return;
-  if (!A.recent.length) {
-    host.innerHTML = '<div class="recent-empty">这里还没有打开过的工程</div>';
-    return;
-  }
-  host.innerHTML = A.recent.map((name, i) =>
-    `<button class="recent-row" data-recent="${i}"><span class="rname">${esc(name)}</span></button>`).join('');
-  $$('[data-recent]', host).forEach(btn => {
-    btn.onclick = () => openRecentFile(A.recent[+btn.dataset.recent]);
-  });
-}
-/* 浏览器无法直接读取上一次的本地路径，让用户重新选择同名文件 */
-function openRecentFile(name) {
-  if (!name) return;
-  toast('浏览器不能直接打开上次的路径，请重新选择 ' + name);
-  const inp = document.createElement('input');
-  inp.type = 'file'; inp.accept = '.ustx,.txt,.yaml';
-  inp.onchange = () => { const f = inp.files[0]; if (f) openUstxFile(f); };
-  inp.click();
-}
-
 /* =========================================================================
    模块 6c：界面数据适配（第二段）—— 绘制
    ========================================================================= */
@@ -480,7 +182,8 @@ function drawRoll() {
     const nStart = part.position + n.position;
     const nEnd = nStart + n.duration;
     if (nEnd < tickL || nStart > tickR) return;
-    const step = Math.max(1, Math.round((tickR - tickL) / 300));
+    const presDen = { '原始': 1600, '精细': 500, '中等': 200, '粗略': 80 }[state.settings.precision] || 500;
+    const step = Math.max(1, Math.round((tickR - tickL) / presDen));
     for (let tk = Math.max(nStart, tickL); tk <= Math.min(nEnd, tickR); tk += step) {
       const ms = axis.tickToMs(tk) - axis.tickToMs(nStart);
       const y = K.sampleNotePitch(n, ms) / 10;
@@ -490,6 +193,21 @@ function drawRoll() {
     }
   });
   ctx.stroke();
+
+  // 音高锚点（锚点模式下显示）
+  if (state.noteMode === 'anchor') {
+    part.notes.forEach(n => {
+      const nAbsMs = axis.tickToMs(part.position + n.position);
+      (n.pitch.data || []).forEach(pt => {
+        const xx = (axis.msToTick(nAbsMs + pt.X) - left) * ppt;
+        const yy = (119 - n.tone) * kh - sy + kh / 2 - (pt.Y / 10) * kh;
+        if (xx < -20 || xx > w + 20) return;
+        ctx.beginPath(); ctx.arc(xx, yy, sel.has(n) ? 4.2 : 3, 0, Math.PI * 2);
+        ctx.fillStyle = sel.has(n) ? '#ffd400' : 'rgba(255,212,0,.5)'; ctx.fill();
+        if (sel.has(n)) { ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 1; ctx.stroke(); }
+      });
+    });
+  }
 
   // 表情曲线（主表情若为曲线型，画在卷帘上）
   const primary = P.expSelectors[P.expPrimary];
@@ -639,7 +357,18 @@ function phonize(n, part) {
 }
 function currentBank() {
   const tr = selTrack();
-  return tr && tr.singer ? A.banks[tr.singer] || null : null;
+  if (!tr || !tr.singer) return null;
+  if (A.banks[tr.singer]) return A.banks[tr.singer];
+  // 声库还没加载：后台加载后再刷新音素显示（否则界面会按“无音库”推测出 VCV 音素）
+  if (!A.bankLoading) A.bankLoading = {};
+  if (!A.bankLoading[tr.singer]) {
+    A.bankLoading[tr.singer] = true;
+    singersById(tr.singer).then(b => {
+      if (b) { invalidatePhoneme(); if (state.nav[state.nav.length - 1] === 'editor') { drawPhoneme(); drawRoll(); } }
+      else A.bankLoading[tr.singer] = false;
+    }).catch(() => { A.bankLoading[tr.singer] = false; });
+  }
+  return null;
 }
 
 /* ---------------- 表情区 ---------------- */
@@ -850,6 +579,39 @@ function bindRoll() {
       }
       return;
     }
+    if (state.noteMode === 'vibrato') {
+      if (n) openVibratoEditor(n); else toast('点击一个音符来调整颤音');
+      return;
+    }
+    if (state.noteMode === 'anchor') {
+      if (!n) return;
+      state.selected.clear(); state.selected.add(n);
+      const axis2 = axisOf();
+      const nStart = part.position + n.position;
+      const nAbsMs = axis2.tickToMs(nStart);
+      const tick = xToTick(px, state.prLeft, state.prPpt);
+      const relMs = axis2.tickToMs(tick) - nAbsMs;
+      const pts = n.pitch.data;
+      let best = -1, bestD = 1e9;
+      for (let i = 0; i < pts.length; i++) {
+        const pxp = (axis2.msToTick(nAbsMs + pts[i].X) - state.prLeft) * state.prPpt;
+        const dd = Math.abs(pxp - px);
+        if (dd < bestD) { bestD = dd; best = i; }
+      }
+      pushHistory();
+      if (bestD > 10) {
+        // 在音符上点击：新增锚点（音高取点击位置）
+        const semi = ((119 - n.tone) * state.keyH - state.scrollY + state.keyH / 2 - py) / state.keyH;
+        if (pts.length >= 10) { toast('锚点太多了'); return; }
+        const nx = { X: clamp(Math.round(relMs), -200, Math.max(0, axis2.tickToMs(nStart + n.duration) - nAbsMs + 200)), Y: Math.round(semi * 10), shape: 'io' };
+        pts.push(nx);
+        pts.sort((a, b2) => a.X - b2.X);
+        best = pts.indexOf(nx);
+      }
+      drag = { anchor: true, n, index: best, py, baseY: pts[best].Y };
+      drawRoll();
+      return;
+    }
     if (n) {
       const now = performance.now();
       if (state.lastTap.note === n && now - state.lastTap.time < 340) {
@@ -858,6 +620,11 @@ function bindRoll() {
         return;
       }
       state.lastTap = { note: n, time: now };
+      if (e.shiftKey || e.ctrlKey || e.metaKey) {
+        if (state.selected.has(n)) state.selected.delete(n); else state.selected.add(n);
+        drawRoll(); drawPhoneme();
+        return;
+      }
       if (!state.selected.has(n)) { state.selected.clear(); state.selected.add(n); }
       drag = {
         n, px, py, started: false, moved: false,
@@ -885,6 +652,13 @@ function bindRoll() {
       const semis = (drag.py - py) / state.keyH;
       drag.n.pitch.data.forEach((p, i) => { p.Y = drag.base[i] + semis * 10; });
       drag.n.pitch.data.sort((a, b) => a.X - b.X);
+      drawRoll();
+      return;
+    }
+    if (drag.anchor) {
+      const pt = drag.n.pitch.data[drag.index];
+      if (!pt) return;
+      pt.Y = Math.round(drag.baseY + (drag.py - py) / state.keyH * 10);
       drawRoll();
       return;
     }
@@ -1068,6 +842,7 @@ function bindKeys() {
   });
 }
 async function previewTone(tone) {
+  if (state.settings.pianoClick === '无声') return;
   if (!A.singers.length) { toast('还没有歌手声库'); return; }
   const tr = selTrack();
   const singer = await K.loadBank(tr && tr.singer ? tr.singer : A.singers[0].id);
@@ -1149,14 +924,39 @@ async function singersById(id) {
 async function playFull() {
   if (state.playing) { stopPlay(); return; }
   if (!A.singers.length) { toast('还没有歌手，请先在“歌手”页导入声库'); return; }
+  const noSinger = A.project.tracks.filter((t, i) => !t.singer && U.partsOf(A.project, i).length);
+  if (noSinger.length) {
+    const idx = A.project.tracks.indexOf(noSinger[0]);
+    toast('轨道「' + (noSinger[0].TrackName || ('#' + (idx + 1))) + '」还没有选择歌手，请点轨道头像选择', 3500);
+    state.selTrack = idx; renderTrackHeads();
+    setTimeout(() => chooseSinger(idx), 400);
+    return;
+  }
   const total = trackEnd();
   if (!total) { toast('工程里还没有音符'); return; }
   if (state.playTick >= total) state.playTick = 0;
   showBusy('正在渲染', 0);
   try {
     const res = await K.Render.renderAll(A.project, singersById, f => showBusy('正在渲染', f));
+    await K.Render.ensureContext();
     const missing = res.partsOut.filter(p => p.error).length;
     if (missing) toast(missing + ' 个分片没有可用的歌手或音符，已跳过');
+    // 自动检测“没有声音”的原因，并给出可执行的提示
+    try {
+      const detail = await K.Render.renderDetail(A.project, singersById);
+      K.Render.lastRender = detail;
+      const audible = detail.filter(d => !d.error && !d.muted && !d.soloSkip && (d.outPeak || 0) > 0.0005);
+      if (!audible.length) {
+        const noSinger = detail.filter(d => d.error === 'track has no singer').length;
+        const lost = detail.reduce((a, d) => a + (d.lost || 0), 0);
+        const zero = detail.filter(d => !d.error && !d.muted && !d.soloSkip && !(d.outPeak > 0)).length;
+        let msg = '没有声音：';
+        if (noSinger) msg += '有 ' + noSinger + ' 条轨道还没选歌手；';
+        if (lost) msg += lost + ' 个音符没能匹配到声库音素（歌词或 oto 别名不匹配）；';
+        if (zero && !noSinger) msg += '分片渲染为空，请用「…→声音诊断」查看采样能否解码；';
+        toast(msg + ' 可在「…→更多→声音诊断」里查看详情', 5000);
+      }
+    } catch (e) { console.warn(e); }
     hideBusy();
     const startSec = axisOf().tickToMs(state.playTick) / 1000;
     if (!res.buffer.length) { toast('没有生成音频'); return; }
@@ -1164,13 +964,25 @@ async function playFull() {
     await K.Render.play(res.buffer, startSec);
     lastFrame = performance.now();
     updatePlayIcon();
+    let lastDraw = 0;
+    const fps = clamp(+state.settings.refreshRate || 60, 1, 60);
     const loop = ts => {
       if (!state.playing) return;
       const dt = Math.min(0.1, (ts - lastFrame) / 1000);
       lastFrame = ts;
       state.playTick += dt * (axisOf().bpmAt(state.playTick) / 60) * RES;
       if (state.playTick > trackEnd()) { state.playTick = trackEnd(); stopPlay(); return; }
-      drawTrack(); drawRoll(); drawPhoneme(); drawExp();
+      if (!lastDraw || ts - lastDraw >= 1000 / fps) {
+        lastDraw = ts;
+        if (state.settings.autoScroll) {
+          const cv = $('#rollCanvas');
+          const w = cv ? cv.getBoundingClientRect().width : 0;
+          if (w && (state.playTick - state.prLeft) * state.prPpt > w * 0.92) {
+            state.prLeft = Math.max(0, state.playTick - (w * 0.2) / state.prPpt);
+          }
+        }
+        drawTrack(); drawRoll(); drawPhoneme(); drawExp();
+      }
       rafId = requestAnimationFrame(loop);
     };
     rafId = requestAnimationFrame(loop);
@@ -1345,7 +1157,9 @@ function openUstxFile(file) {
   const fr = new FileReader();
   fr.onload = () => {
     try {
-      const proj = A.fromYaml(String(fr.result));
+      const text = String(fr.result);
+      const proj = A.fromYaml(text);
+      saveProjectLocal(file.name, text);
       openProjectInEditor(proj, file.name);
       toast('已打开 ' + file.name);
     } catch (e) {
@@ -1361,6 +1175,7 @@ function saveUstx() {
   downloadBlob(blob, name + '.ustx');
   A.fileName = name + '.ustx';
   A.dirty = false;
+  saveProjectLocal(A.fileName, yaml);
   renderEditor();
   toast('已保存 ' + name + '.ustx');
 }
@@ -1377,7 +1192,7 @@ function downloadBlob(blob, name) {
 function moreMenu() {
   const items = [
     ['导入音频', () => importAudio()],
-    ['导入 MIDI', () => toast('MIDI 导入暂未实现')],
+    ['导入 MIDI', () => importMidi()],
     ['导入轨道', () => importTrack()],
     ['导出音频', () => exportAudio()],
     ['导出工程', () => saveUstx()],
@@ -1387,6 +1202,11 @@ function moreMenu() {
     ['工程另存为', () => saveUstxAs()],
     ['表情管理', () => manageExpressions()],
     ['量化', () => quantize()],
+    ['全选音符', () => selectAllNotes()],
+    ['复制音符', () => copySelectedNotes()],
+    ['粘贴音符', () => pasteNotes()],
+    ['批量歌词', () => batchLyrics()],
+    ['声音诊断', () => soundDiagnostic()],
     ['重命名', () => renameSong()]
   ];
   const body = `<div class="popup-list">${items.map(([t], i) => `<button class="menu-row" data-mi="${i}">${t}<span class="chev">›</span></button>`).join('')}</div>`;
@@ -1412,7 +1232,9 @@ function saveUstxAs() {
         if (!/\.ustx$/i.test(n)) n += '.ustx';
         A.fileName = n;
         setSongTitle(n.replace(/\.ustx$/i, ''));
-        downloadBlob(new Blob([A.toYaml(A.project)], { type: 'text/plain;charset=utf-8' }), n);
+        const yaml = A.toYaml(A.project);
+        downloadBlob(new Blob([yaml], { type: 'text/plain;charset=utf-8' }), n);
+        saveProjectLocal(n, yaml);
         A.dirty = false;
         renderEditor();
       }
@@ -1479,28 +1301,110 @@ function quantize() {
   renderEditor();
   toast('已量化 ' + count + ' 个音符');
 }
+async function importAudioToProject(f) {
+  try {
+    showBusy('正在解码音频', 0.3);
+    const samples = await K.decodeToFloat(await f.arrayBuffer());
+    hideBusy();
+    const sr = samples._rate || 44100;
+    const durSec = samples.length / sr;
+    const ticks = Math.max(RES, Math.round(durSec * 1000 * (axisOf().bpmAt(0) / 60000) * RES));
+    pushHistory();
+    const trIdx = A.project.tracks.length;
+    const tr = A.newTrack(trIdx + 1);
+    tr.TrackName = (f.name.replace(/\.[^.]+$/, '').slice(0, 16) || '音频');
+    A.project.tracks.push(tr);
+    const pt = U.addPart(A.project, trIdx, 0, ticks);
+    pt.name = f.name;
+    pt.kind = 'wave';
+    pt._audio = { samples, sr };
+    state.selTrack = trIdx; state.selPart = 0;
+    bumpRevision(); renderTrackHeads(); renderEditor();
+    toast('已导入音频 ' + f.name + '（会一起混进播放与导出；刷新后需重新导入）', 3500);
+  } catch (e) { hideBusy(); toast('导入音频失败：' + e.message); console.error(e); }
+}
 function importAudio() {
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = 'audio/*';
+  inp.onchange = async () => { const f = inp.files[0]; if (!f) return; await importAudioToProject(f); };
+  inp.click();
+}
+
+/* ---------------- MIDI 导入 ---------------- */
+function parseMidiFile(ab) {
+  const dv = new DataView(ab);
+  let p = 0;
+  const str = n => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(dv.getUint8(p + i)); p += n; return s; };
+  const u16 = () => { const v = dv.getUint16(p); p += 2; return v; };
+  const u32 = () => { const v = dv.getUint32(p); p += 4; return v; };
+  const vlq = () => { let v = 0; for (; ;) { const b = dv.getUint8(p++); v = (v << 7) | (b & 0x7f); if (!(b & 0x80)) return v; } };
+  if (str(4) !== 'MThd') throw new Error('不是 MIDI 文件');
+  const hlen = u32();
+  u16(); // format
+  const ntrks = u16(), division = u16();
+  p = 8 + hlen;
+  const notes = [];
+  for (let t = 0; t < ntrks; t++) {
+    if (str(4) !== 'MTrk') break;
+    const len = u32();
+    const end = Math.min(dv.byteLength, p + len);
+    let tick = 0, running = 0;
+    const active = new Map();
+    while (p < end) {
+      tick += vlq();
+      let st = dv.getUint8(p);
+      if (st & 0x80) { p++; running = st; } else { st = running; }
+      if (st === 0xff) { p++; const l = vlq(); p += l; continue; }
+      if (st === 0xf0 || st === 0xf7) { const l = vlq(); p += l; continue; }
+      const hi = st & 0xf0;
+      if (hi === 0xc0 || hi === 0xd0) { p += 1; continue; }
+      if (hi < 0x80 || hi > 0xe0) { p += 1; continue; }
+      const d1 = dv.getUint8(p), d2 = dv.getUint8(p + 1);
+      p += 2;
+      if (hi === 0x90 && d2 > 0) {
+        const key = d1;
+        if (!active.has(key)) active.set(key, []);
+        active.get(key).push({ tick, vel: d2 });
+      } else if (hi === 0x80 || (hi === 0x90 && d2 === 0)) {
+        const arr = active.get(d1);
+        if (arr && arr.length) {
+          const s0 = arr.shift();
+          notes.push({ tick: s0.tick, dur: Math.max(1, tick - s0.tick), key: d1, vel: s0.vel });
+        }
+      }
+    }
+    p = end;
+  }
+  return { division: division || 480, notes };
+}
+function importMidi() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.mid,.midi,audio/midi';
   inp.onchange = async () => {
     const f = inp.files[0]; if (!f) return;
-    const url = URL.createObjectURL(f);
-    const audio = new Audio(url);
-    audio.onloadedmetadata = () => {
-      const tr = A.project.tracks[0];
-      const ticks = Math.round(audio.duration * 2 * RES * (120 / axisOf().bpmAt(0)));
-      const pt = U.addPart(A.project, 0, 0, ticks);
-      pt.name = f.name;
-      pt._audioUrl = url;
-      pt.kind = 'wave';
+    try {
+      const { division, notes } = parseMidiFile(await f.arrayBuffer());
+      if (!notes.length) { toast('这个 MIDI 文件里没有音符'); return; }
+      const scale = RES / division;
+      const minTick = Math.min(...notes.map(n => n.tick));
+      const endTick = Math.max(...notes.map(n => (n.tick - minTick + n.dur) * scale));
       pushHistory();
-      bumpRevision();
-      renderTrackHeads(); renderEditor();
-      toast('已导入音频 ' + f.name + '（仅作参考轨，不参与渲染）');
-    };
+      const trIdx = A.project.tracks.length;
+      const tr = A.newTrack(trIdx + 1);
+      tr.singer = (selTrack() && selTrack().singer) || (A.singers[0] ? A.singers[0].id : '');
+      tr.TrackName = (f.name.replace(/\.(mid|midi)$/i, '').slice(0, 16) || 'MIDI');
+      A.project.tracks.push(tr);
+      const pt = U.addPart(A.project, trIdx, 0, Math.max(RES, Math.ceil(endTick / RES) * RES));
+      pt.name = tr.TrackName;
+      notes.forEach(n => U.addNote(pt, Math.round((n.tick - minTick) * scale), clamp(n.key, 0, 119), Math.max(15, Math.round(n.dur * scale)), K.DEFAULT_LYRIC));
+      state.selTrack = trIdx; state.selPart = 0;
+      invalidatePhoneme(); bumpRevision(); renderTrackHeads(); renderEditor();
+      toast('已导入 MIDI：' + notes.length + ' 个音符');
+    } catch (e) { toast('MIDI 导入失败：' + e.message); console.error(e); }
   };
   inp.click();
 }
+
 function importTrack() {
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = '.ustx,.txt';
@@ -1526,6 +1430,58 @@ function importTrack() {
     fr.readAsText(f, 'utf-8');
   };
   inp.click();
+}
+
+/* ---------------- 声音诊断 ---------------- */
+async function soundDiagnostic() {
+  showBusy('正在分析', 0.2);
+  let rows;
+  try { rows = await K.Render.renderDetail(A.project, singersById, f => showBusy('正在分析', f)); }
+  catch (e) { hideBusy(); toast('分析失败：' + e.message); return; }
+  hideBusy();
+  const hasSolo = A.project.tracks.some(t => t.Solo);
+  const lines = rows.map(r => {
+    const s = [];
+    s.push('轨道' + (r.track + 1) + ' / ' + r.name + '  音符 ' + r.notes);
+    if (r.error) s.push('  ✗ ' + ({ 'track has no singer': '未选择歌手', 'no track': '轨道不存在' }[r.error] || r.error));
+    else {
+      s.push('  输出峰值 ' + (r.outPeak || 0) + (r.muted ? '（已静音）' : '') + (r.soloSkip ? '（未独奏被跳过）' : ''));
+      if (r.phonemes && r.phonemes.length) s.push('  音素: ' + r.phonemes.join(' | '));
+      if (r.lost) s.push('  ✗ ' + r.lost + ' 个音符没有音素（歌词为空或声库缺该音）');
+      if (!r.muted && !r.soloSkip && !(r.outPeak > 0)) s.push('  ✗ 渲染结果是静音');
+    }
+    return s.join('\n');
+  });
+  // 检查声库采样能否解码（最常见的原因之一：wav 文件损坏或浏览器不支持该格式）
+  const sampleInfo = [];
+  for (const id of Object.keys(A.banks).length ? Object.keys(A.banks) : []) { }
+  try {
+    const sg = rows.length ? A.project.tracks[rows[0].track] && A.project.tracks[rows[0].track].singer : null;
+    if (sg) {
+      const bank = await K.loadBank(sg);
+      const seen = new Set();
+      for (const o of bank.otos.slice(0, 8)) {
+        if (seen.has(o.path)) continue;
+        seen.add(o.path);
+        const s0 = await bank.sample(o.path);
+        let pk = 0;
+        if (s0) for (let i = 0; i < s0.length; i += 17) pk = Math.max(pk, Math.abs(s0[i]));
+        sampleInfo.push(o.path + ' → ' + (s0 ? ('解码 ' + (s0.length / (s0._rate || 44100)).toFixed(2) + 's 峰值 ' + pk.toFixed(2)) : '读取失败'));
+      }
+    }
+  } catch (e) { sampleInfo.push('读取声库失败：' + e.message); }
+  const audio = K.Render.audioCtx ? K.Render.audioCtx.state : '尚未创建';
+  const head = '音频上下文: ' + audio + '　独奏: ' + (hasSolo ? '有' : '无') + '　声库: ' + A.singers.length + ' 个';
+  const text = head + '\n\n' + lines.join('\n\n') + (sampleInfo.length ? '\n\n采样检查(前8个):\n' + sampleInfo.join('\n') : '');
+  openPopup({
+    title: '声音诊断', width: 'min(560px, 96vw)',
+    body: `<pre class="wiz-sample" style="max-height:56vh">${esc(text)}</pre>`,
+    buttons: [
+      { text: '关闭', cls: 'ghost' },
+      { text: '复制', cls: 'ghost', onClick: async () => { try { await navigator.clipboard.writeText(text); toast('已复制'); } catch (e) { toast('复制失败'); } return false; } },
+      { text: '试听', onClick: () => playFull() }
+    ]
+  });
 }
 
 /* ---------------- 表情管理 / 交换 ---------------- */
@@ -1595,6 +1551,26 @@ function tempoPopup(kind) {
   }
 }
 
+/* ---------------- 轨道颜色 ---------------- */
+function pickTrackColor(tr) {
+  const names = Object.keys(K.TRACK_COLORS);
+  openPopup({
+    title: '轨道颜色',
+    body: `<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">${names.map(n => `
+        <button class="menu-row" data-color-name="${esc(n)}" style="flex-direction:column;gap:4px;padding:8px 4px;border:1px solid ${tr.TrackColor === n ? 'var(--primary)' : 'transparent'}">
+          <span style="width:26px;height:26px;border-radius:50%;background:${K.TRACK_COLORS[n]};display:block"></span>
+          <span style="font-size:11px">${esc(n)}</span>
+        </button>`).join('')}</div>`,
+    buttons: [{ text: '取消', cls: 'ghost' }],
+    width: 'min(400px, 94vw)',
+    onOpen: (pop, close) => $$('[data-color-name]', pop).forEach(b => b.onclick = () => {
+      pushHistory();
+      U.setTrackColor(tr, b.dataset.colorName);
+      bumpRevision(); close(); renderTrackHeads(); renderEditor(); renderDetailPanel();
+    })
+  });
+}
+
 /* ---------------- 详情面板 ---------------- */
 function renderDetailPanel() {
   const panel = $('#detailPanel');
@@ -1605,7 +1581,7 @@ function renderDetailPanel() {
   const P = A.project;
   panel.innerHTML = `
     <div class="dp-row">
-      <div class="swatch" style="background:${U.trackColor(tr)}"></div>
+      <div class="swatch" data-color="1" style="background:${U.trackColor(tr)};cursor:pointer" title="点击更换轨道颜色"></div>
       <div class="dp-title">${esc(tr.TrackName)}</div>
       <div class="dp-small">#${state.selTrack + 1}</div>
     </div>
@@ -1621,6 +1597,8 @@ function renderDetailPanel() {
       <button class="dp-mini-btn" data-move="del"><svg class="ico"><use href="#ico-delete"></use></svg></button>
       <button class="dp-mini-btn" data-move="down">↓</button>
     </div>`;
+  const sw = $('[data-color]', panel);
+  if (sw) sw.onclick = () => pickTrackColor(tr);
   $('[data-vol]', panel).oninput = e => { tr.Volume = +e.target.value; e.target.nextElementSibling.textContent = tr.Volume + ' dB'; };
   $('[data-pan]', panel).oninput = e => { tr.Pan = +e.target.value; e.target.nextElementSibling.textContent = tr.Pan; };
   $$('[data-popup]', panel).forEach(b => b.onclick = () => tempoPopup(b.dataset.popup));
@@ -1756,6 +1734,7 @@ function renderSettings() {
     html += `<div class="set-row"><div class="set-label">声库存放位置</div><div class="set-help">?</div><div class="set-value" style="width:auto">浏览器 IndexedDB</div></div>`;
     html += `<div class="set-row"><div class="set-label">当前已用</div><div class="set-help">?</div><div class="set-value" style="width:auto">${(A.singers.reduce((a, s) => a + (s.size || 0), 0) / 1048576).toFixed(1)} MB</div></div>`;
     html += `<div class="set-row"><div class="set-label">示例工程</div><div class="set-help">?</div><button class="btn ghost" id="btnDemo" style="min-height:32px">生成</button></div>`;
+    html += `<div class="set-row"><div class="set-label">重新编码已安装声库</div><div class="set-help">?</div><button class="btn ghost" id="btnReenc" style="min-height:32px">选择</button></div>`;
   } else {
     html += pickerRow('主题', 'theme', PICK.theme, '深色或浅色主题');
     html += pickerRow('语言', 'language', PICK.language, '应用界面语言');
@@ -1763,10 +1742,26 @@ function renderSettings() {
   $('#settingsBody').innerHTML = html;
   const demo = $('#btnDemo');
   if (demo) demo.onclick = () => { createDemoProject(); };
+  const reenc = $('#btnReenc');
+  if (reenc) reenc.onclick = () => {
+    if (!A.singers.length) { toast('还没有安装声库'); return; }
+    openPopup({
+      title: '重新编码已安装声库',
+      body: `<div class="popup-list">${A.singers.map(sg => `<button class="menu-row" data-resinger="${esc(sg.id)}">${esc(sg.name || sg.id)}<span class="chev">${esc(sg.textEncoding || 'utf-8')}</span></button>`).join('')}</div>
+        <div style="padding:10px;font-size:12px;color:var(--text-dim);line-height:1.6">适用于安装时选错编码导致名字乱码。重新选择文本编码后会按新编码重读 character.txt 与 oto.ini（采样文件不变）。</div>`,
+      buttons: [{ text: '取消', cls: 'ghost' }],
+      onOpen: (pop, close) => $$('[data-resinger]', pop).forEach(b => b.onclick = () => {
+        const sg = A.singers.find(x => x.id === b.dataset.resinger);
+        close();
+        openTextEncodingPicker(sg);
+      })
+    });
+  };
   $$('[data-toggle]').forEach(el => el.onclick = () => {
     const k = el.dataset.toggle;
     state.settings[k] = !state.settings[k];
     el.classList.toggle('on', state.settings[k]);
+    if (k === 'keepScreen') { state.settings[k] ? requestWakeLock() : releaseWakeLock(); }
     saveSettings();
   });
   $$('[data-slider]').forEach(el => el.oninput = () => {
@@ -1780,6 +1775,45 @@ function renderSettings() {
     if (el.dataset.picker === 'theme') applyTheme(el.value === '浅色' ? 'light' : 'dark');
     saveSettings();
   });
+}
+
+function openTextEncodingPicker(sg) {
+  const ENC = K.ENCODINGS;
+  let textEnc = sg.textEncoding || 'utf-8';
+  const body = `
+    <div class="wizard-prompt">选择 character.txt / oto.ini 的文本编码，右侧是结果预览</div>
+    <div class="wizard-split" style="height:40vh">
+      <div class="enc-list">${ENC.map(e => `<button data-enc="${e.id}">${esc(e.label)}</button>`).join('')}</div>
+      <pre class="wiz-sample" id="reencSample">正在读取…</pre>
+    </div>`;
+  const { pop, close } = openPopup({
+    title: '文本编码：' + (sg.name || sg.id), body, width: 'min(560px, 96vw)',
+    buttons: [{ text: '取消', cls: 'ghost' }, {
+      text: '应用', onClick: async () => {
+        close();
+        showBusy('正在重新编码', 0.3);
+        try {
+          const n = await K.reencodeSinger(sg.id, textEnc);
+          hideBusy();
+          await refreshSingers();
+          invalidatePhoneme();
+          renderTrackHeads(); renderEditor();
+          toast('已重新编码，识别到 ' + n + ' 条 oto');
+        } catch (e) { hideBusy(); toast('重新编码失败：' + e.message); }
+      }
+    }]
+  });
+  const paint = () => pop.querySelectorAll('[data-enc]').forEach(b => b.classList.toggle('active', b.dataset.enc === textEnc));
+  const show = async () => {
+    paint();
+    $('#reencSample', pop).textContent = '正在读取…';
+    try {
+      const txt = await K.reencodePreview(sg.id, textEnc);
+      $('#reencSample', pop).textContent = txt;
+    } catch (e) { $('#reencSample', pop).textContent = '读取失败：' + e.message; }
+  };
+  pop.querySelectorAll('[data-enc]').forEach(b => b.onclick = async () => { textEnc = b.dataset.enc; await show(); });
+  show();
 }
 
 /* ---------------- 示例工程 ---------------- */
@@ -1805,6 +1839,7 @@ async function boot() {
   applyTheme(savedTheme === 'light' ? 'light' : 'dark');
   loadRecent();
   loadSettings();
+  try { A.hasDraft = !!(await loadProjectLocal('__draft__')); } catch (e) { A.hasDraft = false; }
   renderRecent();
   A.project = A.normalizeProject(A.newProject());
   if (A.__dbg) console.log('[boot] start');
@@ -1830,7 +1865,10 @@ async function boot() {
       setTimeout(() => splash.remove(), 400);
     }
   }, 140);
-  document.addEventListener('visibilitychange', () => { });
+  // 启动 1 秒后静默检查更新；在 iframe（入口页）里不重复检查
+  if (window.self === window.top) setTimeout(() => checkForUpdate(false), 1000);
+  // 回到前台时再检查一次
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && window.self === window.top) checkForUpdate(false); });
   window.addEventListener('beforeunload', e => { if (A.dirty) { e.preventDefault(); e.returnValue = ''; } });
 }
 
@@ -1846,8 +1884,9 @@ function loadSettings() {
 function markDirty() { A.dirty = true; const t = $('#editorTitle'); if (t) t.textContent = (songTitle() || '未命名') + ' •'; }
 function bindGlobal() {
   $('#btnNew').onclick = () => {
-    if (A.dirty) { confirmBox('新建工程', '当前工程有未保存的更改，仍要新建吗？', '新建', () => { openProjectInEditor(A.newProject(), '未命名.ustx'); }); return; }
-    openProjectInEditor(A.newProject(), '未命名.ustx');
+    const go = () => openProjectInEditor(newProjectObject(), '未命名.ustx');
+    if (A.dirty) { confirmBox('新建工程', '当前工程有未保存的更改，仍要新建吗？', '新建', go); return; }
+    go();
   };
   $('#btnOpen').onclick = openFilePicker;
   $('#btnSingers').onclick = () => nav('singers');
@@ -1859,6 +1898,7 @@ function bindGlobal() {
     if (k === 'settings') nav('settings');
     else if (k === 'about') nav('about');
     else if (k === 'help') window.open('https://github.com/vocoder712/OpenUtauMobile', '_blank');
+    else if (k === 'update') checkForUpdate(true);
     else exportLog();
   });
 
@@ -1866,7 +1906,15 @@ function bindGlobal() {
   $('#btnSave').onclick = saveUstx;
   $('#btnUndo').onclick = doUndo;
   $('#btnRedo').onclick = doRedo;
-  $('#btnMore').onclick = moreMenu;
+  // 更多菜单：长按可直接打开「声音诊断」
+  let moreHold = -1;
+  const moreBtn = $('#btnMore');
+  moreBtn.addEventListener('pointerdown', () => { moreHold = performance.now(); });
+  moreBtn.addEventListener('pointerup', () => {
+    if (moreHold > 0 && performance.now() - moreHold > 550) { moreHold = 0; soundDiagnostic(); return; }
+    moreHold = -1;
+  });
+  $('#btnMore').onclick = () => { if (moreHold === 0) { moreHold = -1; return; } moreMenu(); };
   $('#btnDetail').onclick = () => {
     state.detail = !state.detail;
     $('#btnDetail').textContent = state.detail ? '<<<' : '>>>';
@@ -1875,7 +1923,8 @@ function bindGlobal() {
   $('#btnAddTrack').onclick = () => {
     pushHistory();
     const tr = A.newTrack(A.project.tracks.length + 1);
-    if (A.singers.length) tr.singer = '';
+    // 新轨道沿用当前轨道的歌手（没有则用第一个声库），避免“新轨道没声音”
+    tr.singer = (selTrack() && selTrack().singer) || (A.singers[0] ? A.singers[0].id : '');
     A.project.tracks.push(tr);
     state.selTrack = A.project.tracks.length - 1;
     state.selPart = 0; state.selected.clear();
@@ -1913,10 +1962,8 @@ function bindGlobal() {
   $$('.mode-btn').forEach(b => b.onclick = () => {
     state.noteMode = b.dataset.mode;
     $$('.mode-btn').forEach(x => x.classList.toggle('active', x === b));
-    if (b.dataset.mode !== 'note') toast({ pitch: '音高线编辑：在音高线上上下拖动', anchor: '音高锚点编辑（App 内也暂未启用）', vibrato: '颤音编辑（App 内也暂未启用）' }[b.dataset.mode] || '');
-  });
-  $$('.note-modes [data-mode="anchor"], .note-modes [data-mode="vibrato"]').forEach(b => {
-    b.onclick = () => toast('该编辑模式在 App 内也标记为未完成');
+    if (b.dataset.mode !== 'note') toast({ pitch: '音高线编辑：在音高线上上下拖动', anchor: '音高锚点：点击音符添加锚点，拖动可调整音高', vibrato: '颤音：点击音符调整颤音参数' }[b.dataset.mode] || '');
+    drawRoll();
   });
   $('#btnExpPrimary').onclick = () => {
     openPopup({
@@ -1964,6 +2011,117 @@ function bindGlobal() {
     if (e.key === 'Delete' || e.key === 'Backspace') deleteSelectedNotes();
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveUstx(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selectAllNotes(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); copySelectedNotes(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteNotes(); }
+  });
+}
+
+/* ---------------- 颤音编辑 ---------------- */
+function openVibratoEditor(n) {
+  const v0 = Object.assign({}, K.VIBRATO, n.vibrato || {});
+  const row = (label, key, min, max, step, unit = '') => `
+    <div class="field-label">${label}<span id="vib_${key}_val" style="float:right">${v0[key]}${unit}</span></div>
+    <input class="input" type="range" id="vib_${key}" min="${min}" max="${max}" step="${step}" value="${v0[key]}" style="padding:0">`;
+  openPopup({
+    title: '颤音',
+    body: `<div class="popup-list" style="margin-bottom:6px">
+        <button class="menu-row" id="vibToggle">颤音开关<span class="chev" id="vibState">${v0.depth > 0 ? '开' : '关'}</span></button>
+      </div>
+      ${row('深度', 'depth', 0, 100, 1)}
+      ${row('周期', 'period', 40, 300, 1, ' ms')}
+      ${row('长度', 'length', 0, 100, 1, ' %')}
+      ${row('淡入', 'in', 0, 100, 1, ' %')}
+      ${row('淡出', 'out', 0, 100, 1, ' %')}`,
+    buttons: [{ text: '取消', cls: 'ghost' }, {
+      text: '确定', onClick: p => {
+        const v = {};
+        ['depth', 'period', 'length', 'in', 'out'].forEach(k => { v[k] = +$('#vib_' + k, p).value; });
+        pushHistory();
+        n.vibrato = Object.assign({}, K.VIBRATO, n.vibrato || {}, v);
+        bumpRevision();
+        toast('已更新颤音');
+      }
+    }],
+    onOpen: p => {
+      const toggle = $('#vibToggle', p);
+      const stateEl = $('#vibState', p);
+      let depthBefore = v0.depth;
+      toggle.onclick = () => {
+        const cur = +$('#vib_depth', p).value;
+        if (cur > 0) { depthBefore = cur; $('#vib_depth', p).value = 0; }
+        else { $('#vib_depth', p).value = depthBefore > 0 ? depthBefore : 25; }
+        const nv = +$('#vib_depth', p).value;
+        $('#vib_depth_val', p).textContent = nv;
+        stateEl.textContent = nv > 0 ? '开' : '关';
+      };
+      ['depth', 'period', 'length', 'in', 'out'].forEach(k => {
+        const inp = $('#vib_' + k, p);
+        inp.oninput = () => { $('#vib_' + k + '_val', p).textContent = inp.value + (k === 'period' ? ' ms' : (k === 'depth' ? '' : ' %')); };
+      });
+    }
+  });
+}
+
+/* ---------------- 选择 / 复制 / 粘贴 / 批量歌词 ---------------- */
+function selectAllNotes() {
+  const part = selPart();
+  if (!part) return;
+  state.selected = new Set(part.notes);
+  drawRoll(); drawPhoneme();
+  toast('已全选 ' + part.notes.length + ' 个音符');
+}
+function copySelectedNotes() {
+  const part = selPart();
+  if (!part || !state.selected.size) { toast('请先选中音符'); return; }
+  state.clipboard = [...state.selected].sort((a, b) => a.position - b.position).map(n => JSON.parse(JSON.stringify({
+    position: n.position, tone: n.tone, duration: n.duration, lyric: n.lyric,
+    pitch: n.pitch, vibrato: n.vibrato, phonemeExpressions: n.phonemeExpressions || []
+  })));
+  toast('已复制 ' + state.clipboard.length + ' 个音符');
+}
+function pasteNotes() {
+  const part = selPart();
+  if (!part) return;
+  const clip = state.clipboard;
+  if (!clip || !clip.length) { toast('还没有复制过音符'); return; }
+  pushHistory();
+  const minPos = Math.min(...clip.map(n => n.position));
+  const base = Math.max(0, snapTick(state.playTick - part.position)) - minPos;
+  const created = clip.map(n => {
+    const nn = K.makeNote(Math.max(0, base + n.position), n.duration, n.tone, n.lyric);
+    nn.pitch = JSON.parse(JSON.stringify(n.pitch));
+    nn.vibrato = Object.assign({}, nn.vibrato, n.vibrato || {});
+    nn.phonemeExpressions = JSON.parse(JSON.stringify(n.phonemeExpressions || []));
+    part.notes.push(nn);
+    return nn;
+  });
+  part.notes.sort((a, b) => a.position - b.position);
+  U.extendPart(part);
+  state.selected = new Set(created);
+  invalidatePhoneme(); bumpRevision(); renderEditor();
+  toast('已粘贴 ' + created.length + ' 个音符');
+}
+function batchLyrics() {
+  const part = selPart();
+  if (!part) return;
+  let targets = [...state.selected].sort((a, b) => a.position - b.position);
+  if (!targets.length) targets = [...part.notes].sort((a, b) => a.position - b.position);
+  if (!targets.length) { toast('当前分片还没有音符'); return; }
+  const scope = state.selected.size ? '选中的 ' + targets.length + ' 个音符' : '当前分片的全部 ' + targets.length + ' 个音符';
+  openPopup({
+    title: '批量歌词',
+    body: `<div class="field-label">歌词（空格或换行分隔，按时间顺序填入${scope}）</div>
+      <textarea class="input" id="batchLyricsText" rows="4" style="height:92px;padding:8px;line-height:1.5;resize:vertical"></textarea>`,
+    buttons: [{ text: '取消', cls: 'ghost' }, { text: '填入', onClick: p => {
+      const words = $('#batchLyricsText', p).value.trim().split(/[\s,，、]+/).filter(Boolean);
+      if (!words.length) { toast('请输入歌词'); return false; }
+      pushHistory();
+      words.slice(0, targets.length).forEach((w, i) => { targets[i].lyric = w; });
+      U.extendPart(part);
+      invalidatePhoneme(); bumpRevision(); renderEditor();
+      toast('已填入 ' + Math.min(words.length, targets.length) + ' 个歌词');
+    } }]
   });
 }
 
@@ -2040,8 +2198,7 @@ function openFilePicker() {
   inp.onchange = () => { const f = inp.files[0]; if (f) { close(); openUstxFile(f); } };
   $$('[data-recent-name]', pop).forEach(b => b.onclick = () => {
     close();
-    toast('最近打开的文件需要手动选择（浏览器无法直接读取本地路径）');
-    $('#btnOpen').click();
+    openRecentFile(b.dataset.recentName);
   });
 }
 
@@ -2058,8 +2215,6 @@ function exportLog() {
 
 /* ---------------- 声库导入 ---------------- */
 function bindSingerImport() {
-  const zip = $('#fileSingerZip');
-  const dir = $('#fileSingerDir');
   $('#btnAddSinger').onclick = () => {
     openPopup({
       title: '歌手安装向导',
@@ -2068,23 +2223,90 @@ function bindSingerImport() {
         <label class="menu-row" style="cursor:pointer">从文件夹安装<input type="file" id="fileSingerDir" webkitdirectory directory multiple hidden></label>
         <div style="padding:12px;font-size:12px;line-height:1.7;color:var(--text-dim)">
           UTAU 声库（character.txt + oto.ini + wav）可直接演唱；<br>
-          DiffSinger / Vogen 可以导入管理，但浏览器里无法运行 ONNX 推理。
+          DiffSinger / Vogen 可以导入管理，但浏览器里无法运行 ONNX 推理。<br>
+          zip 安装后可选择文件编码（Shift-JIS / GB2312 等），日文、中文声库请选对编码。
         </div>
       </div>`,
       buttons: [{ text: '取消', cls: 'ghost' }]
     });
     setTimeout(() => {
-      $('#fileSingerZip').onchange = e => { const f = e.target.files[0]; if (f) { $$('.popup-backdrop').forEach(b => b.remove()); installSingerFiles(f); } };
-      $('#fileSingerDir').onchange = e => { if (e.target.files.length) { $$('.popup-backdrop').forEach(b => b.remove()); installSingerFiles(e.target); } };
+      $('#fileSingerZip').onchange = e => { const f = e.target.files[0]; if (f) { $$('.popup-backdrop').forEach(b => b.remove()); openSingerWizard(f); } };
+      $('#fileSingerDir').onchange = e => { if (e.target.files.length) { $$('.popup-backdrop').forEach(b => b.remove()); installSingerFiles(e.target, null, 'utf-8'); } };
     }, 50);
   };
 }
-async function installSingerFiles(input) {
+
+/* 歌手安装向导：一个弹窗里同时选「压缩包编码」和「文本编码」，右侧实时预览 */
+function openSingerWizard(file) {
+  const ENC = K.ENCODINGS;
+  let archiveEnc = 'utf-8';
+  let textEnc = 'utf-8';
+  const encButtons = (target) => ENC.map(e => `<button data-enc="${e.id}" data-target="${target}">${esc(e.label)}</button>`).join('');
+  const body = `
+    <div class="wizard-prompt">压缩包文件名编码　<span style="color:var(--text-dim)">（文件名乱码时改这里）</span></div>
+    <div class="enc-row" id="encRow1">${encButtons('archive')}</div>
+    <pre class="wiz-sample" id="sample1" style="max-height:16vh">正在读取…</pre>
+    <div class="wizard-prompt" style="margin-top:10px">文本文件编码　<span style="color:var(--text-dim)">（character.txt / oto.ini 内容乱码时改这里）</span></div>
+    <div class="enc-row" id="encRow2">${encButtons('text')}</div>
+    <pre class="wiz-sample" id="sample2" style="max-height:26vh">正在读取…</pre>`;
+  const { pop, close } = openPopup({
+    title: '歌手安装向导',
+    body,
+    width: 'min(560px, 96vw)',
+    buttons: [
+      { text: '取消', cls: 'ghost' },
+      { text: '下一步：确认', onClick: () => { close(); installSingerFiles(file, archiveEnc, textEnc); } }
+    ]
+  });
+  const labelOf = id => (ENC.find(e => e.id === id) || {}).label || id;
+  const paint = () => pop.querySelectorAll('[data-enc]').forEach(b => b.classList.toggle('active', b.dataset.enc === (b.dataset.target === 'archive' ? archiveEnc : textEnc)));
+  const refresh = async () => {
+    paint();
+    $('#sample1', pop).textContent = '正在读取…';
+    try {
+      const r = await K.previewZip(file, archiveEnc, textEnc);
+      $('#sample1', pop).textContent = r.names.join('\n');
+      $('#sample2', pop).textContent = r.texts.length ? r.texts.join('\n') : '（压缩包里没有 character.txt / oto.ini）';
+    } catch (e) { $('#sample1', pop).textContent = '读取失败：' + e.message; $('#sample2', pop).textContent = ''; }
+  };
+  pop.querySelectorAll('[data-enc]').forEach(b => {
+    b.onclick = async () => {
+      if (b.dataset.target === 'archive') { archiveEnc = b.dataset.enc; textEnc = archiveEnc; }
+      else textEnc = b.dataset.enc;
+      paint();
+      await refresh();
+    };
+  });
+  // 改「文件名编码」时，文本编码默认跟随（绝大多数日文声库两者都是 Shift-JIS），之后可再单独调整
+  refresh();
+}
+
+/* 复制安装诊断信息：用于排查编码/文件识别问题（不含任何音频数据） */
+async function copyImportDiagnostics(list) {
+  const lines = [];
+  lines.push('OpenUtau Mobile 网页版 安装诊断');
+  lines.push('UA: ' + navigator.userAgent);
+  for (const sg of list) {
+    lines.push('--- ' + sg.id);
+    lines.push('name: ' + sg.name);
+    lines.push('type: ' + sg.type);
+    lines.push('textEncoding: ' + (sg.textEncoding || ''));
+    lines.push('root: ' + (sg.root || ''));
+    lines.push('files: ' + sg.fileCount + '  size: ' + sg.size);
+    lines.push('charPreview: ' + (sg.charPreview || ''));
+    const otos = (await K.idb.get('meta', sg.id + ':otos')) || [];
+    lines.push('otos: ' + otos.length + '  sample: ' + otos.slice(0, 6).map(o => o.alias).join(' | '));
+  }
+  const text = lines.join('\n');
+  try { await navigator.clipboard.writeText(text); toast('诊断信息已复制'); }
+  catch (e) { openPopup({ title: '诊断信息', body: `<pre class="wiz-sample" style="max-height:50vh">${esc(text)}</pre>`, buttons: [{ text: '关闭' }] }); }
+}
+async function installSingerFiles(input, archiveEnc, textEnc) {
   showBusy('正在解包声库', 0.1);
   try {
-    const map = await K.collectFiles(input);
+    const map = await K.collectFiles(input, archiveEnc);
     showBusy('正在读取 oto.ini', 0.5);
-    const list = await K.importVoicebank(map);
+    const list = await K.importVoicebank(map, { textEncoding: textEnc });
     hideBusy();
     await refreshSingers();
     const utau = list.filter(s => s.type === 'UTAU');
@@ -2092,7 +2314,7 @@ async function installSingerFiles(input) {
       title: '安装完成',
       body: `<div class="popup-list">${list.map(s => `<div class="menu-row" style="cursor:default">${esc(s.name)}<span class="chev">${esc(s.type)}</span></div>`).join('')}</div>
         ${utau.length ? '' : '<div class="popup-empty">这些声库已保存，但只有 UTAU 声库能在网页里演唱。</div>'}`,
-      buttons: [{ text: '好的' }]
+      buttons: [{ text: '复制诊断信息', cls: 'ghost', onClick: () => copyImportDiagnostics(list) }, { text: '好的' }]
     });
     if (utau.length) {
       const tr = selTrack();
@@ -2156,8 +2378,43 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
 else boot().catch(e => { console.error('boot failed', e); window.__bootErr = e.message; const sp = document.querySelector('#splash'); if (sp) sp.remove(); });
 
 /* ---------------- 部署为 PWA（仅 http(s) 下生效） ---------------- */
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(e => console.warn('SW', e.message));
+// 通过 client.html 入口打开时不注册离线缓存，保证每次都能拿到最新版本
+/* 自动更新：每次打开静默检查一次线上版本，发现更新就原地替换（不需要清缓存） */
+async function checkForUpdate(force) {
+  try {
+    const res = await fetch('./index.html?ping=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return;
+    const etag = res.headers.get('ETag') || res.headers.get('Last-Modified') || '';
+    if (!etag) return;
+    const key = 'ou-web-etag';
+    const last = localStorage.getItem(key);
+    localStorage.setItem(key, etag);
+    if (last && last !== etag) {
+      // 先清掉任何残留缓存，再带时间戳加载最新版
+      try {
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          for (const r of regs) await r.unregister();
+        }
+        if (window.caches) { const ks = await caches.keys(); for (const k of ks) if (k.startsWith('ou-web')) await caches.delete(k); }
+      } catch (e) { }
+      location.replace('./index.html?t=' + Date.now());
+    } else if (force) {
+      toast('已经是最新版本');
+    }
+  } catch (e) { if (force) toast('检查更新失败：' + e.message); }
+}
+
+/* 不再注册离线缓存：
+   网页版依赖 USTX/声库这类本地数据（IndexedDB，不受影响），页面本身直接走浏览器 HTTP 缓存（max-age 600），
+   超过 10 分钟或强制刷新即可拿到最新版，不需要清站点数据。
+   旧版本留下的 service worker 会在下次加载时被下面的代码注销并清空缓存。 */
+if ('serviceWorker' in navigator && location.protocol.startsWith('http') && window.self === window.top) {
+  window.addEventListener('load', async () => {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      for (const r of regs) await r.unregister();
+      if (window.caches) { const ks = await caches.keys(); for (const k of ks) if (k.startsWith('ou-web')) await caches.delete(k); }
+    } catch (e) { }
   });
 }
