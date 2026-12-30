@@ -2710,7 +2710,7 @@ function openVibratoEditor(n) {
   openPopup({
     title: '颤音',
     body: `<div class="popup-list" style="margin-bottom:6px">
-        <button class="menu-row" id="vibToggle">颤音开关<span class="chev" id="vibState">${v0.depth > 0 ? '开' : '关'}</span></button>
+        <button class="menu-row" id="vibToggle">颤音开关<span class="chev" id="vibState">${(v0.depth > 0 && v0.length > 0) ? '开' : '关'}</span></button>
       </div>
       ${row('深度', 'depth', 0, 100, 1)}
       ${row('周期', 'period', 40, 300, 1, ' ms')}
@@ -2721,6 +2721,7 @@ function openVibratoEditor(n) {
       text: '确定', onClick: p => {
         const v = {};
         ['depth', 'period', 'length', 'in', 'out'].forEach(k => { v[k] = +$('#vib_' + k, p).value; });
+        if (v.depth > 0 && v.length <= 0) v.length = 75;
         pushHistory();
         n.vibrato = Object.assign({}, K.VIBRATO, n.vibrato || {}, v);
         bumpRevision();
@@ -2731,13 +2732,22 @@ function openVibratoEditor(n) {
       const toggle = $('#vibToggle', p);
       const stateEl = $('#vibState', p);
       let depthBefore = v0.depth;
+      let lenBefore = v0.length;
       toggle.onclick = () => {
         const cur = +$('#vib_depth', p).value;
-        if (cur > 0) { depthBefore = cur; $('#vib_depth', p).value = 0; }
-        else { $('#vib_depth', p).value = depthBefore > 0 ? depthBefore : 25; }
+        const curLen = +$('#vib_length', p).value;
+        const on = cur > 0 && curLen > 0;
+        if (on) {
+          depthBefore = cur; lenBefore = curLen;
+          $('#vib_depth', p).value = 0; $('#vib_length', p).value = 0;
+        } else {
+          $('#vib_depth', p).value = depthBefore > 0 ? depthBefore : 25;
+          $('#vib_length', p).value = lenBefore > 0 ? lenBefore : 75;
+        }
         const nv = +$('#vib_depth', p).value;
         $('#vib_depth_val', p).textContent = nv;
-        stateEl.textContent = nv > 0 ? '开' : '关';
+        $('#vib_length_val', p).textContent = $('#vib_length', p).value + ' %';
+        stateEl.textContent = (nv > 0 && +$('#vib_length', p).value > 0) ? '开' : '关';
       };
       ['depth', 'period', 'length', 'in', 'out'].forEach(k => {
         const inp = $('#vib_' + k, p);

@@ -30,7 +30,7 @@
     mod: { name: 'modulation', abbr: 'mod', type: 0, min: 0, max: 100, defaultValue: 0 },
     'mod+': { name: 'modulation plus', abbr: 'mod+', type: 0, min: 0, max: 100, defaultValue: 0 },
     alt: { name: 'alternate', abbr: 'alt', type: 0, min: 0, max: 16, defaultValue: 0 },
-    dir: { name: 'direct', abbr: 'dir', type: 1, min: 0, max: 1, defaultValue: 1, isFlag: true, options: ['off', 'on'] },
+    dir: { name: 'direct', abbr: 'dir', type: 1, min: 0, max: 1, defaultValue: 0, isFlag: true, options: ['off', 'on'] },
     shft: { name: 'tone shift', abbr: 'shft', type: 0, min: -36, max: 36, defaultValue: 0 },
     shfc: { name: 'tone shift (curve)', abbr: 'shfc', type: 2, min: -1200, max: 1200, defaultValue: 0 },
     tenc: { name: 'tension (curve)', abbr: 'tenc', type: 2, min: -100, max: 100, defaultValue: 0 },
@@ -49,7 +49,9 @@
 
   /* ---- 默认音高/颤音（与 NotePresets.Default 一致） ---- */
   K.PORTAMENTO = { length: 80, start: -40 };
-  K.VIBRATO = { length: 75, period: 175, depth: 25, in: 10, out: 10, shift: 0, drift: 0, volLink: 0 };
+  // OpenUtau 的 UVibrato 默认 length = 0（新建音符默认没有颤音）
+  K.VIBRATO = { length: 0, period: 175, depth: 25, in: 10, out: 10, shift: 0, drift: 0, volLink: 0 };
+  K.VIBRATO_ON = 75;
   K.DEFAULT_LYRIC = 'a';
 
   /* ---- 时间轴：tick ↔ ms，按曲速标记分段 ---- */
@@ -181,6 +183,8 @@
       if (typeof t.Pan !== 'number') t.Pan = 0;
       return t;
     });
+    // 旧版网页默认给每个音符写了 length=75 的颤音（原版默认 length=0）；老工程迁移一次
+    const migVib = !p._vibFixed;
     p.voiceParts = (p.voiceParts || []).map(part => {
       part.notes = (part.notes || []).map(n => {
         n = Object.assign({}, n);
@@ -191,6 +195,10 @@
         }
         n.pitch.data = n.pitch.data.map(d => ({ X: d.X ?? 0, Y: d.Y ?? 0, shape: d.shape ?? 'io' }));
         n.vibrato = Object.assign({}, K.VIBRATO, n.vibrato || {});
+        if (migVib && n.vibrato.length === 75 && n.vibrato.period === 175 && n.vibrato.depth === 25
+          && n.vibrato.in === 10 && n.vibrato.out === 10 && !n.vibrato.shift && !n.vibrato.drift && !n.vibrato.volLink) {
+          n.vibrato.length = 0;
+        }
         n.phonemeExpressions = n.phonemeExpressions || [];
         n.phonemeOverrides = n.phonemeOverrides || [];
         return n;
@@ -203,6 +211,7 @@
       if (t) p.voiceParts.push(K.newPart('New Part', 0, 0, 4 * (p.timeSignatures[0].beatPerBar) * K.RES_DEFAULT));
     }
     if (!p.tracks.length) p.tracks.push(K.newTrack(1));
+    p._vibFixed = true;
     // 轨道号补齐
     p.voiceParts.forEach(pt => { pt.trackNo = Math.min(Math.max(0, pt.trackNo | 0), p.tracks.length - 1); });
     return partsView(p);
@@ -222,6 +231,7 @@
   function serializeProject(p) {
     const out = {
       name: p.name, comment: p.comment || '', outputDir: p.outputDir || 'Vocal', cacheDir: p.cacheDir || 'UCache',
+      _vibFixed: true,
       ustxVersion: K.USTX_VERSION, resolution: p.resolution || K.RES_DEFAULT,
       expressions: {}, expSelectors: p.expSelectors.slice(), expPrimary: p.expPrimary, expSecondary: p.expSecondary,
       key: p.key | 0,
