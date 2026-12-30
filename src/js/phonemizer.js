@@ -251,6 +251,16 @@
    * @param {object} ctx { bank }
    */
   function phonemize(lyric, prev, first, ctx) {
+    // 歌词本身就是带空格的 oto 别名（如 "a か"、"- あ"）时直接使用，不再拆分
+    const raw = String(lyric || '').trim();
+    if (/\s/.test(raw) && ctx && ctx.bank && ctx.bank.includes(normalizeAlias(raw))) {
+      const syl = raw.split(/\s+/).pop();
+      const k = lyricToKana(syl);
+      const us = k && k.kana ? splitKana(k.kana) : [];
+      const last = us[us.length - 1];
+      const vowel = (last && last.vowel) || 'a';
+      return { phonemes: [{ symbol: raw, start: 0, len: 1, vowel }], vowel, syllable: (last && last.syl) || syl };
+    }
     const l = lyricToKana(lyric);
     if (!l) return { phonemes: [] };
     if (l.rest) return { phonemes: [] };

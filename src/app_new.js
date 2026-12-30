@@ -27,6 +27,10 @@ function drawTrack() {
   // 时间轴背景
   ctx.fillStyle = c.timelineBg;
   ctx.fillRect(0, 0, w, TL_H);
+  // 曲速 / 节拍标记
+  ctx.font = '10px sans-serif'; ctx.fillStyle = '#F06292';
+  for (const t of P.tempos) ctx.fillText('♩' + t.bpm, (t.position - left) * ppt + 2, 10);
+  for (const s2 of P.timeSignatures) ctx.fillText(s2.beatPerBar + '/' + s2.beatUnit, (K.barTicks(P, s2.barPosition) - left) * ppt + 2, TL_H - 3);
 
   // 轨道
   P.tracks.forEach((tr, i) => {
@@ -1126,6 +1130,11 @@ function bindTrackCanvas() {
       renderTrackHeads(); renderEditor();
     }
   });
+  cv.addEventListener('dblclick', e => {
+    const r = cv.getBoundingClientRect();
+    if (e.clientY - r.top >= TL_H) return;
+    insertMarkerPopup(Math.max(0, snapTick(xToTick(e.clientX - r.left, state.trackLeft, state.trackPpt))));
+  });
   cv.addEventListener('wheel', e => {
     e.preventDefault();
     state.trackLeft = Math.max(0, state.trackLeft + (e.deltaX || e.deltaY) / state.trackPpt);
@@ -1802,17 +1811,33 @@ function importTrack() {
     fr.onload = () => {
       try {
         const other = A.fromYaml(String(fr.result));
-        const tr = A.newTrack(A.project.tracks.length + 1);
-        const idx = A.project.tracks.push(tr) - 1;
-        pushHistory();
-        other.parts.forEach(pt => {
-          const np = U.addPart(A.project, idx, pt.position, pt.duration);
-          np.name = pt.name;
-          np.notes = pt.notes.map(n => Object.assign({}, n));
-          np.curves = pt.curves.map(c => Object.assign({}, c));
+        const doImport = useTempo => {
+          pushHistory();
+          other.tracks.forEach((src, i) => {
+            const idx = A.project.tracks.length;
+            A.project.tracks.push(Object.assign(A.newTrack(idx + 1), src));
+            other.parts.filter(pt => pt.trackNo === i).forEach(pt => {
+              const np = U.addPart(A.project, idx, pt.position, pt.duration);
+              np.name = pt.name;
+              np.notes = pt.notes.map(n => Object.assign({}, n));
+              np.curves = pt.curves.map(c => Object.assign({}, c));
+            });
+          });
+          if (useTempo) {
+            A.project.tempos = other.tempos.map(t => Object.assign({}, t));
+            A.project.timeSignatures = other.timeSignatures.map(t => Object.assign({}, t));
+          }
+          bumpRevision(); renderTrackHeads(); renderEditor();
+        };
+        const list = other.tempos.map(t => `tick ${t.position}：${t.bpm} BPM`).join('<br>');
+        openPopup({
+          title: '正在导入轨道',
+          body: `<div style="padding:6px 4px;line-height:1.6">导入的工程文件中包含以下曲速信息。请问您是否要将这些曲速标记应用到当前工程？<br>${list}</div>`,
+          buttons: [
+            { text: '否', cls: 'ghost', onClick: () => doImport(false) },
+            { text: '是', onClick: () => doImport(true) }
+          ]
         });
-        bumpRevision(); renderTrackHeads(); renderEditor();
-        toast('已导入轨道');
       } catch (e) { toast('导入失败：' + e.message); }
     };
     fr.readAsText(f, 'utf-8');
@@ -1901,6 +1926,36 @@ function manageExpressions() {
 }
 
 /* ---------------- 曲速 / 节拍 / 调性 ---------------- */
+function insertMarkerPopup(tick) {
+  const P = A.project;
+  let bar = 0;
+  while (K.barTicks(P, bar + 1) <= tick) bar++;
+  const upsert = (list, key, item) => {
+    const i = list.findIndex(x => x[key] === item[key]);
+    if (i >= 0) list[i] = item; else list.push(item);
+    list.sort((a, b) => a[key] - b[key]);
+  };
+  openPopup({
+    title: '插入曲速或节拍标记',
+    body: `<div class="field-label">tick ${tick} 标记曲速为</div><input class="input" id="mkBpm" type="number" inputmode="decimal" placeholder="BPM">
+           <div class="field-label">在第 ${bar + 1} 小节标记节拍为</div><input class="input" id="mkBpb" type="number" placeholder="每小节拍数"><input class="input" id="mkBpu" type="number" placeholder="以几分音符为一拍">`,
+    buttons: [{ text: '取消', cls: 'ghost' }, {
+      text: '插入曲速标记', onClick: p => {
+        const v = parseFloat($('#mkBpm', p).value);
+        if (!(v > 0)) { toast('BPM不能小于等于0'); return false; }
+        pushHistory(); upsert(P.tempos, 'position', { position: tick, bpm: v }); bumpRevision(); renderEditor();
+      }
+    }, {
+      text: '插入节拍标记', onClick: p => {
+        const a = parseInt($('#mkBpb', p).value, 10), b = parseInt($('#mkBpu', p).value, 10);
+        if (!(a > 0)) { toast('每小节拍数不能小于等于0'); return false; }
+        if (!(b > 0)) { toast('以几分音符为一拍不能小于等于0'); return false; }
+        pushHistory(); upsert(P.timeSignatures, 'barPosition', { barPosition: bar, beatPerBar: a, beatUnit: b }); bumpRevision(); renderEditor();
+      }
+    }]
+  });
+}
+
 function tempoPopup(kind) {
   const P = A.project;
   if (kind === 'bpm') {
@@ -2280,8 +2335,8 @@ function startMetronome() {
   const ax = axisOf();
   let next = ctx.currentTime + 0.06;
   let beat = Math.floor(state.playTick / RES);
-  const sig = (A.project.timeSignatures && A.project.timeSignatures[0]) || { numerator: 4, denominator: 4 };
-  const bpb = Math.max(1, Math.round((sig.numerator || 4) * (4 / (sig.denominator || 4))));
+  const sig = (A.project.timeSignatures && A.project.timeSignatures[0]) || { beatPerBar: 4, beatUnit: 4 };
+  const bpb = Math.max(1, Math.round((sig.beatPerBar || 4) * (4 / (sig.beatUnit || 4))));
   const sched = () => {
     try {
       const now = ctx.currentTime;
@@ -2542,7 +2597,19 @@ function bindGlobal() {
     else exportLog();
   });
 
-  $('#btnBack').onclick = () => { stopPlay(); back(); };
+  $('#btnBack').onclick = () => {
+    const leave = () => { stopPlay(); back(); };
+    if (!A.dirty) return leave();
+    openPopup({
+      title: '关闭项目',
+      body: '<div style="padding:6px 4px;line-height:1.6">有尚未保存的更改，是否保存后退出？</div>',
+      buttons: [
+        { text: '取消', cls: 'ghost' },
+        { text: '不保存', cls: 'ghost', onClick: () => { A.dirty = false; leave(); } },
+        { text: '保存', onClick: () => { saveUstx(); leave(); } }
+      ]
+    });
+  };
   $('#btnSave').onclick = saveUstx;
   $('#btnUndo').onclick = doUndo;
   $('#btnRedo').onclick = doRedo;
